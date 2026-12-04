@@ -37,7 +37,8 @@ import numpy as np
 import pygame
 import lcd
 
-FPS = 20
+# 20 on the small LCDs; the monitor kiosk (LCD_DISPLAY=kms) draws 1024x640 and 10 is smooth enough there at half the CPU
+FPS = int(os.environ.get("AQUARIUM_FPS") or (10 if os.environ.get("LCD_DISPLAY") == "kms" else 20))
 screen = lcd.init()
 clock = pygame.time.Clock()
 NW, NH = lcd.NATIVE_W, lcd.NATIVE_H
