@@ -174,6 +174,14 @@ install_picocalc() {
     sudo install -m 755 "$REPO/tools/siggen/siggen" /usr/local/bin/siggen
     sudo rm -f /usr/local/bin/esp32c6  # its old name
 
+    echo "== boot: no Plymouth splash (it draws scattered on the 320x320 SPI panel), the backlight off until the panel is set up"
+    add_config "gpio=18=op,dl"
+    if grep -qw splash "$CMDLINE"; then
+        backup "$CMDLINE"
+        sudo sed -i "s/ splash\b//" "$CMDLINE"
+        REBOOT=1
+    fi
+
     install_mmbasic
 }
 

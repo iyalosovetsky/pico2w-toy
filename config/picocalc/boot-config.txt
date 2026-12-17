@@ -13,6 +13,9 @@ dtparam=compatible=picomipi\0panel-mipi-dbi-spi
 dtparam=width=320,height=320,width-mm=43,height-mm=43
 dtparam=reset-gpio=25,dc-gpio=24
 dtparam=backlight-gpio=18
+# the backlight off until the panel driver has set the panel up (no noise from its memory at power-on);
+# and no "splash" in cmdline.txt - Plymouth draws scattered on this panel (install.sh does both)
+gpio=18=op,dl
 dtparam=clock-frequency=50
 # Sound: PWM on GPIO 12/13 -> the PicoCalc's amplifier and speakers
 dtparam=audio=on
