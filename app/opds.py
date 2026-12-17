@@ -9,6 +9,7 @@ No pygame here: fetch, parse, download.
 import base64
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,13 +54,15 @@ def save_login(cat, user, password):
     os.replace(tmp, CONF)
 
 
-def _open(cat, url):
-    req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/atom+xml, */*"})
+def _open(cat, url, data=None, timeout=TIMEOUT):
+    req = urllib.request.Request(url, data=data, headers={"User-Agent": AGENT, "Accept": "application/atom+xml, */*"})
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
     if cat.get("user"):
         tok = base64.b64encode(("%s:%s" % (cat["user"], cat.get("password", ""))).encode()).decode()
         req.add_header("Authorization", "Basic " + tok)
     try:
-        return urllib.request.urlopen(req, timeout=TIMEOUT)
+        return urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:
         if e.code == 401:
             raise AuthError(url) from None
@@ -188,6 +191,33 @@ def settle(path):
     if new != path:
         os.replace(path, new)
     return new
+
+
+# ---------------------------------------------------------------- the shared place in a book
+
+# calibre-reader (the browser's reader beside Calibre-Web, /reader/api/pos/<id>) keeps one place a book for the
+# family - the browser, the phone (AlReaderX) and Kira: GET - where to go on ({src, t, quote, frac, ...}),
+# POST {quote, frac, span, fmt} - ours. The same login as the catalog (nginx lets the OPDS password in there).
+
+def book_id(href):
+    """Calibre's id of a book from its download link (Calibre-Web: /opds/download/<id>/<format>/)."""
+    m = re.search(r"/download/(\d+)/", href)
+    return int(m[1]) if m else None
+
+
+def pos_url(cat, bid):
+    u = urllib.parse.urlsplit(cat["url"])
+    return "%s://%s/reader/api/pos/%d" % (u.scheme, u.netloc, bid)
+
+
+def get_pos(cat, bid, timeout=6):
+    with _open(cat, pos_url(cat, bid), timeout=timeout) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def put_pos(cat, bid, rec, timeout=6):
+    with _open(cat, pos_url(cat, bid), json.dumps(rec, ensure_ascii=False).encode(), timeout) as r:
+        return json.loads(r.read() or b"{}")
 
 
 def safe_name(s, limit=80):

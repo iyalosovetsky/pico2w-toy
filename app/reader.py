@@ -2,7 +2,9 @@
 
 Library: UP/DOWN choose, PRESS / Enter open, KEY3 / Esc exit. The OPDS catalogs of
 ~/.config/lcdtoy/opds.json (Calibre-Web and the like) come first: their sections, the search, a book
-downloaded into ~/books/<catalog> and opened; a login asked for once and kept (see opds.py).
+downloaded into ~/books/<catalog> and opened; a login asked for once and kept (see opds.py). A catalog's book
+shares its place with the family's other readers (calibre-reader beside Calibre-Web: the browser, the phone, Kira):
+opened where it was read last anywhere, ours sent after the pages are turned (PosSync).
 Reading: RIGHT / DOWN / PRESS / Space / PgDn - next page, LEFT / UP / PgUp - previous,
 KEY2 / 2 / Tab - menu (contents, font size, theme, library), KEY3 / Esc - library,
 + / - font size, Home / End chapter start / end (keyboard). The position in every book is saved
@@ -14,11 +16,13 @@ LEFT / RIGHT the zoomed fragments of the page (up to 3 x 3, in reading order), +
 KEY3 / Esc - back to the fragments, then to the library. Page, zoom, fragment and the scroll
 position are saved too.
 """
+import bisect
 import io
 import math
 import json
 import os
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -367,6 +371,8 @@ class Reader:
         self.done_before = [0]  # chars before each chapter, for the percentage
         for c in self.book.chapters:
             self.done_before.append(self.done_before[-1] + c.chars)
+        self.note = None        # (text, until): a line over the status line («Продовжую з місця, де…»)
+        self._sq = None         # the book squashed (letters and digits only) for finding a quote
 
     def layout(self, ci):
         px = SIZES[state["size"]]
@@ -381,11 +387,81 @@ class Reader:
         b, off = self.layout(self.ci).page_pos(self.pi)
         return [self.ci, b, off]
 
-    def percent(self):
-        ci, b, off = self.position()
+    def done(self, pos=None):
+        ci, b, off = pos or self.position()
         blocks = self.book.chapters[ci].blocks
-        done = self.done_before[ci] + sum(len(t) for k, t in blocks[:b] if k in ("p", "h")) + off
-        return min(100, int(100 * done / max(1, self.book.total_chars)))
+        return self.done_before[ci] + sum(len(t) for k, t in blocks[:b] if k in ("p", "h")) + off
+
+    def percent(self):
+        return min(100, int(100 * self.done() / max(1, self.book.total_chars)))
+
+    def fraction(self):
+        return min(1.0, self.done() / max(1, self.book.total_chars))
+
+    def quote(self, n=160):
+        """The text from the top of the page on, about n letters (the place other readers look for)."""
+        ci, b, off = self.position()
+        out = []
+        while ci < len(self.book.chapters) and sum(map(len, out)) < n:
+            blocks = self.book.chapters[ci].blocks
+            while b < len(blocks) and sum(map(len, out)) < n:
+                k, t = blocks[b]
+                if k in ("p", "h"):
+                    out.append(t[off:] + " ")
+                b, off = b + 1, 0
+            ci, b = ci + 1, 0
+        return "".join(out)[:n].strip()
+
+    def span(self):
+        """Letters on this page: from its top to the next one's."""
+        lay = self.layout(self.ci)
+        if self.pi + 1 < len(lay.pages):
+            nxt = [self.ci, *lay.page_pos(self.pi + 1)]
+        elif self.ci + 1 < len(self.book.chapters):
+            nxt = [self.ci + 1, 0, 0]
+        else:
+            return self.book.total_chars - self.done()
+        return max(0, self.done(nxt) - self.done())
+
+    def locate(self, quote, frac):
+        """Where a quote (the top of another reader's page) is: [ci, block, offset], the match nearest frac."""
+        q = squash(quote)[:40]
+        if len(q) < 8:
+            return None
+        if self._sq is None:
+            parts, starts, where, n = [], [], [], 0
+            for ci, c in enumerate(self.book.chapters):
+                for b, (k, t) in enumerate(c.blocks):
+                    if k in ("p", "h"):
+                        sq = squash(t)
+                        parts.append(sq)
+                        starts.append(n)
+                        where.append((ci, b))
+                        n += len(sq)
+            self._sq = ("".join(parts), starts, where)
+        text_, starts, where = self._sq
+        want = frac * len(text_)
+        best, k = -1, text_.find(q)
+        while k >= 0:
+            if best < 0 or abs(k - want) < abs(best - want):
+                best = k
+            k = text_.find(q, k + 1)
+        if best < 0:
+            return None
+        i = bisect.bisect_right(starts, best) - 1
+        ci, b = where[i]
+        t, left, off = self.book.chapters[ci].blocks[b][1], best - starts[i], 0
+        while off < len(t) and left > 0:          # the letter's place in the block's own text
+            if squash(t[off]):
+                left -= 1
+            off += 1
+        while off < len(t) and not squash(t[off]):
+            off += 1
+        return [ci, b, off]
+
+    def go(self, pos):
+        self.ci = pos[0]
+        self.pi = self.layout(self.ci).page_of(pos[1:])
 
     def save(self):
         info = state["books"][self.path]
@@ -444,9 +520,77 @@ class Reader:
         pygame.draw.line(screen, t["dim"], (M, sy - 1), (W - 3, sy - 1))
         right = "%d/%d  %d%%" % (self.pi + 1, len(lay.pages), self.percent())
         rw = ui.size(right)[0]
-        text(fit(self.book.chapters[self.ci].title, ui, W - 2 * M - rw - 4), (M, sy), t["dim"])
+        if self.note and time.time() < self.note[1]:
+            text(fit(self.note[0], ui, W - 2 * M - rw - 4), (M, sy), t["accent"])
+        else:
+            text(fit(self.book.chapters[self.ci].title, ui, W - 2 * M - rw - 4), (M, sy), t["dim"])
         text(right, (W - 3, sy), t["dim"], right=True)
         lcd.flip()
+
+
+def squash(s):
+    """Letters and digits only, lower case, ё as е: how the family's readers compare a quote (calibre-reader)."""
+    return "".join(ch for ch in s.lower().replace("ё", "е") if ch.isalnum())
+
+
+class PosSync:
+    """The shared place of a catalog book (opds.get_pos / put_pos; calibre-reader keeps it for the browser, the phone
+    and Kira): asked for when the book opens - a newer one there takes us to its page; ours sent once the pages are
+    turned (not on just opening - someone else's place stays), every SEND_EVERY s and on leaving, in a thread."""
+    NOTES = {"kira": "Продовжую з місця, де зупинилась Кіра", "alreader": "Продовжую з місця, де читали на телефоні",
+             "own": "Продовжую з місця, де читали в браузері"}
+    SEND_EVERY = 20
+
+    def __init__(self, r):
+        self.r = r
+        self.info = state["books"][r.path]
+        link = self.info.get("opds") or {}
+        self.cat = next((c for c in opds.catalogs() if c["url"] == link.get("cat")), None)
+        self.bid = link.get("id") if self.cat else None
+        low = r.path.lower()
+        self.fmt = "EPUB" if low.endswith(".epub") else "FB2" if ".fb2" in low or low.endswith(".zip") else ""
+        self.moved, self.sent, self.thread = False, 0.0, None
+
+    def arrive(self):
+        if not self.bid:
+            return
+        try:
+            p = opds.get_pos(self.cat, self.bid, timeout=5)
+        except Exception:
+            return                                   # no network: our own place
+        src, t = p.get("src"), float(p.get("t") or 0)
+        if not src or not p.get("quote"):
+            return
+        if src == "own" and abs(t - float(self.info.get("sent_t") or 0)) < 1:
+            return                                   # our own place, given back
+        if t <= float(self.info.get("read_t") or 0) + 3:
+            return                                   # read here since (pages turned - opening it is not reading)
+        pos = self.r.locate(p["quote"], float(p.get("frac") or 0))
+        if pos and pos[0] != self.r.ci or pos and self.r.layout(pos[0]).page_of(pos[1:]) != self.r.pi:
+            self.r.go(pos)
+            self.r.note = (self.NOTES.get(src, self.NOTES["own"]), time.time() + 5)
+
+    def turned(self):
+        self.moved = True
+        self.info["read_t"] = time.time()
+        if self.bid and time.time() - self.sent > self.SEND_EVERY and not (self.thread and self.thread.is_alive()):
+            self.send()
+
+    def send(self, wait=False):
+        if not (self.bid and self.moved):
+            return
+        rec = {"quote": self.r.quote(), "frac": self.r.fraction(), "span": self.r.span(), "fmt": self.fmt}
+        self.sent, self.moved = time.time(), False
+
+        def post():
+            try:
+                self.info["sent_t"] = float(opds.put_pos(self.cat, self.bid, rec).get("t") or 0)
+            except Exception:
+                self.moved = True                    # try again with the next page
+        self.thread = threading.Thread(target=post, daemon=True)
+        self.thread.start()
+        if wait:
+            self.thread.join(6)
 
 
 # ---------------------------------------------------------------- PDF
@@ -773,22 +917,30 @@ def read(path):
         message("Не вдалося відкрити", os.path.basename(path), str(e)[:60])
         wait_key()
         return
+    sync = PosSync(r)
+    sync.arrive()
     dirty, last_save = True, time.time()
     while True:
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
+                sync.send(wait=True)
                 r.save()
                 raise SystemExit
             if ev.type != pygame.KEYDOWN:
                 continue
             k = ev.key
             if k in BACK:
+                sync.send(wait=True)
                 r.save()
                 return
             if k in NEXT:
-                dirty |= r.next_page()
+                if r.next_page():
+                    dirty = True
+                    sync.turned()
             elif k in PREV:
-                dirty |= r.prev_page()
+                if r.prev_page():
+                    dirty = True
+                    sync.turned()
             elif k == pygame.K_EQUALS:
                 r.change_font(+1)
                 dirty = True
@@ -800,10 +952,16 @@ def read(path):
             elif k == pygame.K_END:
                 r.pi, dirty = len(r.layout(r.ci).pages) - 1, True
             elif k in MENU:
+                pos = r.position()
                 if not book_menu(r):
+                    sync.send(wait=True)
                     r.save()
                     return
+                if r.position() != pos:          # a chapter from the contents
+                    sync.turned()
                 dirty = True
+        if r.note and time.time() > r.note[1]:
+            r.note, dirty = None, True
         if dirty:
             r.draw()
             dirty = False
@@ -973,7 +1131,35 @@ def browse(cat):
                     message("Не вдалося завантажити", e["title"], str(ex)[:60])
                     wait_key()
                     continue
+            if opds.book_id(href):                      # the shared place: by the catalog's id of the book
+                state["books"].setdefault(path, {})["opds"] = {"cat": cat["url"], "id": opds.book_id(href)}
             read(path)
+
+
+WHERE = {"kira": "Кіра", "alreader": "телефон", "own": "браузер"}
+
+
+def shared_places(files, subs, base):
+    """The library's catalog books read further elsewhere (the browser, the phone, Kira): their percent and where, in
+    the rows of the list being shown (subs, from base on)."""
+    cats = {c["url"]: c for c in opds.catalogs()}
+    for k, p in enumerate(files):
+        i = state["books"].get(p, {})
+        link = i.get("opds") or {}
+        cat = cats.get(link.get("cat"))
+        if not cat or not link.get("id"):
+            continue
+        try:
+            r = opds.get_pos(cat, link["id"], timeout=4)
+        except Exception:
+            return                                   # no network: the rest won't answer either
+        t = float(r.get("t") or 0)
+        if not r.get("src") or r.get("frac") is None or t <= float(i.get("read_t") or 0) + 3:
+            continue                                 # read here since
+        if r["src"] == "own" and abs(t - float(i.get("sent_t") or 0)) < 1:
+            continue                                 # our own place
+        extra = "%d%% (%s)" % (round(100 * float(r["frac"])), WHERE.get(r["src"], r["src"]))
+        subs[base + k] = ("%s · %s" % (i["author"], extra)) if i.get("author") else extra
 
 
 # ---------------------------------------------------------------- library
@@ -1002,6 +1188,8 @@ def library():
         if state.get("last") in files and sel == 0:
             sel = len(cats) + files.index(state["last"])
         sel = min(sel, len(titles) - 1)
+        places = threading.Thread(target=shared_places, args=(files, subs, len(cats)), daemon=True)
+        places.start()                                   # the list shows at once; the rows change as answers come
         choice = choose("Книжки (%d)" % len(files), titles, sel, subs)
         if choice is None:
             return
