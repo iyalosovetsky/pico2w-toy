@@ -47,7 +47,7 @@ BG, FG, DIM, ACCENT = (0, 0, 0), (220, 220, 220), (110, 110, 110), (255, 200, 0)
 
 
 def _dejavu(name, px):
-    size = px / lcd.S if lcd.S != 1 else int(px)
+    size = px * lcd.FONT_K / lcd.S if lcd.S != 1 else int(px)
     try:
         return pygame.font.Font("/usr/share/fonts/truetype/dejavu/" + name, size)
     except (FileNotFoundError, OSError):
@@ -288,14 +288,15 @@ def _ok(ev):
 
 def choose(screen, clock, title, options, icons=None):
     """A list to pick from: the index, or None (Esc / ← / KEY3)."""
+    W = lcd.SCREEN_W
     sel = 0
     lh = max(f_text.get_linesize() + 3, 17 if icons else 0)
     while True:
         screen.fill(BG)
-        t = f_bold.render(_fit(title, f_bold, 124), True, ACCENT)
-        screen.blit(t, ((128 - t.get_width()) / 2, 3))
+        t = f_bold.render(_fit(title, f_bold, W - 4), True, ACCENT)
+        screen.blit(t, ((W - t.get_width()) / 2, 3))
         y0 = 6 + f_bold.get_linesize()
-        pygame.draw.line(screen, DIM, (4, y0 - 2), (124, y0 - 2))
+        pygame.draw.line(screen, DIM, (4, y0 - 2), (W - 4, y0 - 2))
         top = max(0, min(sel - 3, len(options) - int((120 - y0) // lh)))
         for i in range(top, len(options)):
             y = y0 + (i - top) * lh
@@ -303,12 +304,12 @@ def choose(screen, clock, title, options, icons=None):
                 break
             x = 6
             if i == sel:
-                pygame.draw.rect(screen, ACCENT, (2, y, 124, lh - 1), border_radius=3)
+                pygame.draw.rect(screen, ACCENT, (2, y, W - 4, lh - 1), border_radius=3)
             if icons and icons[i]:
                 draw_icon(screen, icons[i], 11, y + lh / 2, BG if i == sel else ICONS[icons[i]][0],
                           ACCENT if i == sel else BG)
                 x = 22
-            s = f_text.render(_fit(options[i], f_text, 124 - x), True, BG if i == sel else FG)
+            s = f_text.render(_fit(options[i], f_text, W - 4 - x), True, BG if i == sel else FG)
             screen.blit(s, (x, y + (lh - f_text.get_linesize()) / 2))
         lcd.flip()
         for ev in _keys(clock):
@@ -331,23 +332,25 @@ def edit(screen, clock, title, name=None, icon="folder"):
     typed = name is not None
     k = CHOICE.index(icon) if icon in CHOICE else 0
     name = name if typed else ICONS[CHOICE[k]][1]
+    W = lcd.SCREEN_W
+    dx = (W - 128) / 2                                     # a wide screen: the picture in the middle
     while True:
         screen.fill(BG)
         t = f_bold.render(title, True, ACCENT)
-        screen.blit(t, ((128 - t.get_width()) / 2, 3))
+        screen.blit(t, ((W - t.get_width()) / 2, 3))
         icon = CHOICE[k]
         col = ICONS[icon][0]
-        pygame.draw.rect(screen, (40, 40, 40), (44, 22, 40, 34), border_radius=6)
-        draw_icon(screen, icon, 64, 39, col, (40, 40, 40), 2.0)
-        for x, ch in ((34, "‹"), (90, "›")):
+        pygame.draw.rect(screen, (40, 40, 40), (dx + 44, 22, 40, 34), border_radius=6)
+        draw_icon(screen, icon, dx + 64, 39, col, (40, 40, 40), 2.0)
+        for x, ch in ((dx + 34, "‹"), (dx + 90, "›")):
             s = f_head.render(ch, True, DIM)
             screen.blit(s, (x - s.get_width() / 2, 30))
-        s = f_head.render(_fit(name + ("_" if pygame.time.get_ticks() // 500 % 2 else " "), f_head, 124), True, FG)
-        screen.blit(s, ((128 - s.get_width()) / 2, 64))
+        s = f_head.render(_fit(name + ("_" if pygame.time.get_ticks() // 500 % 2 else " "), f_head, W - 4), True, FG)
+        screen.blit(s, ((W - s.get_width()) / 2, 64))
         for i, line in enumerate(("← → - значок", "літери - назва",
                                   "%s - готово, %s - скасувати" % (lcd.OK, lcd.BACK))):
             s = f_small.render(line, True, DIM)
-            screen.blit(s, ((128 - s.get_width()) / 2, 90 + i * (f_small.get_linesize() + 1)))
+            screen.blit(s, ((W - s.get_width()) / 2, 90 + i * (f_small.get_linesize() + 1)))
         lcd.flip()
         for ev in _keys(clock):
             hat = ev is not None and getattr(ev, "hat", False)

@@ -127,7 +127,7 @@ A 172×103×20 mm PicoCalc back cover for the zero mod (a Zero 2 W instead of th
 | **POKER** | Heads-up Texas Hold'em vs. a Monte-Carlo AI, rising blinds |
 | **CHESS** | Chess vs. Stockfish 15 (8 levels), undo, promotion choice, auto-saved game |
 | **PREFERANS** | Preferans (Russian whist) against two computer players: Sochi (default) or Leningrad rules, chosen when a new pulka starts, pulka to 20, auto-saved. Engine and AI: [Python Pref](https://python-pref.sourceforge.io/index_ru.html) (the same one that ran on Nokia/Symbian), ported to Python 3 |
-| **BOOKS** | EPUB / FB2 / TXT (also zipped) and PDF reader for the `~/books` folder: images, contents, font size, light/dark theme; PDF as zoomed page fragments with smooth scrolling; the position in every book is saved |
+| **BOOKS** | EPUB / FB2 / TXT (also zipped) and PDF reader for the `~/books` folder: images, contents, font size, light/dark theme; PDF as zoomed page fragments with smooth scrolling; the position in every book is saved. Network OPDS catalogs (Calibre-Web and the like, `~/.config/lcdtoy/opds.json`): sections, search, a book downloaded into `~/books` (the login is asked for on the device) |
 | **DOOM** | Doom (shareware episode 1) via [doomgeneric](https://github.com/ozkl/doomgeneric), downscaled to 128×80 |
 | **STAR TRADER** | A space trader in the spirit of the old 8-bit classic, with our own ships and tables: 3D flight (solid models or the classic green wireframe), docking by hand or by the autopilot to a waltz, a market of 16 goods, 8 galaxies of 256 systems, hyperspace and the jump drive, fights with pirates (packs with a leader, bounty hunters, chases, escape capsules), police and customs, equipment, ranks, missions, the sounds synthesized in numpy; F1 - help; D on the title - the demo (the game plays itself; also the menu's screensaver). Bluetooth gamepads work (the stick flies, the triggers set the speed) |
 | **GENERATOR** | Signal generator on a separate board (PicoCalc, over the UART or USB): shape (square, sine, triangle, saw), frequency, duty cycle, on/off, and a voltmeter and an oscilloscope on the ADC, a logic analyzer, an I2C / SPI / UART decoder and a display tester on J703; the board's LED shows the duty and the frequency - see [generator](#picocalc-components) |
@@ -437,6 +437,25 @@ sudo reboot           # first install only: loads the display driver
 
 Every system file it changes is backed up once as `<file>.bak-lcd`; it is safe to re-run.
 Updating later is `git pull && ./install.sh`.
+
+### uConsole and other desktops
+
+On a ClockworkPi uConsole (CM5, labwc, 1280x720) the menu is an ordinary program started from a shortcut,
+full screen: the menu and BOOKS as wide as the screen, the games a 720x720 square in the middle, the aquarium wide too.
+
+```bash
+sudo apt-get install -y python3-pygame python3-numpy python3-pil python3-pip stockfish apcalc \
+    fonts-dejavu-core poppler-utils python3-fonttools python3-pyclipper
+git clone https://github.com/iyalosovetsky/pico2w-toy.git ~/pico2w-toy
+python3 -m pip install -q --target ~/pico2w-toy/app/vendor chess
+mkdir -p ~/.local/share/applications ~/.config/lcdtoy
+sed "s|@REPO@|$HOME/pico2w-toy|g" ~/pico2w-toy/config/uconsole/pico-toy.desktop > ~/.local/share/applications/pico-toy.desktop
+cp ~/.local/share/applications/pico-toy.desktop ~/Desktop/
+echo 0 > ~/.config/lcdtoy/aquarium-on-boot   # no aquarium on the first start
+```
+
+`config/uconsole/pico-toy.sh` runs the menu with `LCD_DISPLAY=full LCD_SIZE=1280x720 LCD_APP_SIZE=720x720` (another
+screen - other numbers). DOOM (it draws to the LCD) and AI CHAT (a console service) are hidden there; Esc in the menu or CONSOLE (exit) quits.
 
 ## 6. Configuration
 

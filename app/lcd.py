@@ -3,7 +3,8 @@
 Supported devices (detected from the framebuffer size):
   * Waveshare 1.44" LCD HAT  - 128x128, joystick + KEY1-3 (gpio-key)
   * PicoCalc with a Zero 2 W - 320x320, I2C keyboard, PWM sound
-  * a monitor through SDL with LCD_DISPLAY=kms (full screen, e.g. a kiosk) or window, LCD_SIZE=640x640
+  * a monitor through SDL with LCD_DISPLAY=kms (full screen, e.g. a kiosk), full (full screen on a desktop -
+    Wayland / X11, e.g. the uConsole) or window, LCD_SIZE=640x640
 
 Usage:
     import lcd, pygame
@@ -68,6 +69,7 @@ NATIVE_W, NATIVE_H = (int(v) for v in os.environ["LCD_SIZE"].split("x")) if "LCD
 WIDTH = HEIGHT = 128                     # logical size every app draws in
 S = NATIVE_H / HEIGHT                    # 1 on the HAT, 2.5 on the PicoCalc
 SCREEN_W = NATIVE_W / S                  # the logical width: 128, wider on a monitor (LCD_SIZE=1024x640)
+FONT_K = max(1.0, S / 2.5)               # fonts sized in the PicoCalc's pixels grow on a bigger screen (uConsole 2.25)
 DEVICE = "picocalc" if NATIVE_W >= 240 else "hat144"
 
 # key names shown in on-screen hints
@@ -738,12 +740,13 @@ _offset = 0
 def _open_display():
     """The display in the screen's own shape, LCD_SIZE high: the square picture centred, bars at the sides."""
     global _display, _offset
-    flags = pygame.SCALED | (pygame.FULLSCREEN if DISPLAY_MODE == "kms" else 0)
+    full = DISPLAY_MODE in ("kms", "full")
+    flags = pygame.SCALED | (pygame.FULLSCREEN if full else 0)
     try:
         dw, dh = pygame.display.get_desktop_sizes()[0]
     except (pygame.error, IndexError, AttributeError):
         dw, dh = NATIVE_W, NATIVE_H
-    w = max(NATIVE_W, int(round(NATIVE_H * dw / dh)) // 2 * 2) if DISPLAY_MODE == "kms" else NATIVE_W
+    w = max(NATIVE_W, int(round(NATIVE_H * dw / dh)) // 2 * 2) if full else NATIVE_W
     _display = pygame.display.set_mode((w, NATIVE_H), flags)
     _offset = (w - NATIVE_W) // 2
     pygame.mouse.set_visible(False)

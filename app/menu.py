@@ -88,6 +88,16 @@ if not os.path.exists("/dev/serial0") and not glob.glob("/dev/ttyACM*"):
 if not os.path.exists("/usr/bin/bluetoothctl"):
     ITEMS = [it for it in ITEMS if it[0] != "BLUETOOTH"]
 
+# a program not built or installed here (DOOM on a desktop), the AI chat without its console service
+ITEMS = [it for it in ITEMS if not isinstance(it[2], list) or os.path.exists(it[2][0])]
+if not os.path.exists("/etc/systemd/system/ai-chat.service"):
+    ITEMS = [it for it in ITEMS if it[2] != "aichat"]
+
+# on a desktop (the uConsole) CONSOLE ends the menu - back to the desktop; Esc does too
+DESKTOP = lcd.DISPLAY_MODE == "full"
+if DESKTOP:
+    ITEMS = [(n, "exit" if n == "CONSOLE" else h, c, d) for n, h, c, d in ITEMS]
+
 if not _has_hdmi_fb():  # no monitor framebuffer (e.g. PicoCalc): nothing to lend the keyboard to
     ITEMS = [it for it in ITEMS if it[2] != "hdmi"]
 POWEROFF_CMD = ["sudo", "-n", "/usr/bin/systemctl", "poweroff"]
@@ -155,7 +165,8 @@ def battery():
 
 font_title = pygame.font.Font(None, 22)
 TITLE = socket.gethostname().split(".")[0].upper()  # the menu header shows the hostname
-TITLE_W = 84 if HAS_BATTERY else 120  # the battery takes the right of the header
+W = lcd.SCREEN_W  # the logical width: 128 on the LCDs, wider on a wide screen (the uConsole: the menu fills it)
+TITLE_W = W - 44 if HAS_BATTERY else W - 8  # the battery takes the right of the header
 while font_title.size(TITLE)[0] > TITLE_W and font_title.get_height() > 10:  # long names: smaller font
     font_title = pygame.font.Font(None, font_title.get_height() - 2)
 font_item = pygame.font.Font(None, 20)
@@ -181,7 +192,7 @@ def draw_battery(pct_room=99):
         return
     pct, charging = b
     color = (90, 200, 90) if pct > 50 else ACCENT if pct > 20 else (230, 60, 50)
-    x, y = 107, 8  # icon body 12 x 7
+    x, y = W - 21, 8  # icon body 12 x 7
     pygame.draw.rect(screen, FG, (x, y, 12, 7), 1)
     pygame.draw.rect(screen, FG, (x + 12, y + 2, 1, 3))
     fill = round(10 * max(0, min(100, pct)) / 100)
@@ -220,13 +231,13 @@ def draw(sel, shown, query=""):
     screen.fill(BG)
     name = folders.name(folders.current) if not query else query + ("_" if time.monotonic() % 1 < 0.5 else " ")
     if HAS_BATTERY:
-        room = 105 - 26                                    # up to the battery's icon
+        room = W - 23 - 26                                 # up to the battery's icon
         draw_battery(room - menufolders.f_head.size(name)[0] - 4)
     else:
         h = font_small.render(TITLE.lower(), True, DIM)
-        room = 124 - 26
+        room = W - 4 - 26
         if menufolders.f_head.size(name)[0] + 6 + h.get_width() <= room:   # the hostname where it fits
-            screen.blit(h, (124 - h.get_width(), 8))
+            screen.blit(h, (W - 4 - h.get_width(), 8))
     x = 26
     if query:
         draw_magnifier(x, 6, ACCENT)
@@ -235,7 +246,7 @@ def draw(sel, shown, query=""):
     f = menufolders.f_head if menufolders.f_head.size(name)[0] <= room else menufolders.f_bold
     t = f.render(menufolders._fit(name, f, room), True, FG if query else ACCENT)
     screen.blit(t, (x, 11 - t.get_height() / 2))
-    pygame.draw.line(screen, DIM, (24, 22), (124, 22))
+    pygame.draw.line(screen, DIM, (24, 22), (W - 4, 22))
     menufolders.column(screen, folders, -1 if query else folders.current, 24, 104)
     for i in range(top, min(top + VISIBLE, len(shown))):
         name, hint, cmd, _ = ITEMS[shown[i]]
@@ -243,7 +254,7 @@ def draw(sel, shown, query=""):
             hint = "on" if lcd.sound_enabled() else "off"
         y = 28 + (i - top) * ROW_H
         if i == sel:
-            pygame.draw.rect(screen, ACCENT, (24, y - 3, 103, ROW_H - 1), border_radius=4)
+            pygame.draw.rect(screen, ACCENT, (24, y - 3, W - 25, ROW_H - 1), border_radius=4)
             name_c, hint_c = BG, (60, 60, 60)
         else:
             name_c, hint_c = FG, DIM
@@ -258,30 +269,30 @@ def draw(sel, shown, query=""):
             screen.blit(n, (x, y + 7 - n.get_height() / 2))
         else:
             n = font_item.render(name, True, name_c)
-            if n.get_width() > 96:                            # SCREENSAVER: a size smaller
+            if n.get_width() > W - 32:                        # SCREENSAVER: a size smaller
                 n = font_item_narrow.render(name, True, name_c)
             screen.blit(n, (x, y))
         h = font_small.render(hint, True, hint_c)
-        if x + n.get_width() + 4 + h.get_width() <= 124:      # the hint only where it fits beside the name
-            screen.blit(h, (124 - h.get_width(), y + 4))
+        if x + n.get_width() + 4 + h.get_width() <= W - 4:    # the hint only where it fits beside the name
+            screen.blit(h, (W - 4 - h.get_width(), y + 4))
     if not shown:
         lines = ("нічого не знайдено", "", "Esc - назад") if query else \
             ("тут з'являться", "програми, які", "ви часто запускаєте") if folders.current == folders.fav() \
             else ("порожньо", "утримуйте %s -" % lcd.OK, "дії з теками")
         for k, line in enumerate(lines):
             s_ = menufolders.f_small.render(line, True, DIM)
-            screen.blit(s_, (76 - s_.get_width() / 2, 50 + k * 11))
+            screen.blit(s_, ((24 + W) / 2 - s_.get_width() / 2, 50 + k * 11))
     # scroll indicators
     if top > 0:
-        pygame.draw.polygon(screen, DIM, [(120, 18), (124, 23), (116, 23)])
+        pygame.draw.polygon(screen, DIM, [(W - 8, 18), (W - 4, 23), (W - 12, 23)])
     if top + VISIBLE < len(shown):
-        pygame.draw.polygon(screen, DIM, [(120, 127), (124, 122), (116, 122)])
+        pygame.draw.polygon(screen, DIM, [(W - 8, 127), (W - 4, 122), (W - 12, 122)])
     lcd.flip()
 
 
 def _dejavu(name, px):
     """DejaVu font px native pixels high (the default pygame font has no Cyrillic)."""
-    size = px / lcd.S if lcd.S != 1 else int(px)
+    size = px * lcd.FONT_K / lcd.S if lcd.S != 1 else int(px)
     try:
         return pygame.font.Font("/usr/share/fonts/truetype/dejavu/" + name, size)
     except (FileNotFoundError, OSError):
@@ -327,7 +338,7 @@ def show_help(item):
     f = _dejavu("DejaVuSans.ttf", 13 if lcd.S > 1 else 8)
     fb = _dejavu("DejaVuSans-Bold.ttf", 13 if lcd.S > 1 else 8)
     ft = _dejavu("DejaVuSans-Bold.ttf", 17 if lcd.S > 1 else 10)
-    width = 120
+    width = W - 8
     rows = []  # (text, font, color)
     line_h = f.get_linesize()
     for line in helptext.lines(item, lcd.DEVICE):
@@ -362,14 +373,14 @@ def show_help(item):
                     screen.blit(text, (4, y))
             elif top <= i < top + visible:
                 screen.blit(font.render(text, True, color), (4, y))
-        screen.fill(BG, (0, 0, 128, top_y - 1))  # the title over anything scrolled up
+        screen.fill(BG, (0, 0, W, top_y - 1))  # the title over anything scrolled up
         t = ft.render(item, True, ACCENT)
-        screen.blit(t, ((128 - t.get_width()) / 2, 1))
-        pygame.draw.line(screen, DIM, (4, top_y - 2), (124, top_y - 2))
+        screen.blit(t, ((W - t.get_width()) / 2, 1))
+        pygame.draw.line(screen, DIM, (4, top_y - 2), (W - 4, top_y - 2))
         if top > 0:
-            pygame.draw.polygon(screen, DIM, [(122, top_y + 1), (126, top_y + 5), (118, top_y + 5)])
+            pygame.draw.polygon(screen, DIM, [(W - 6, top_y + 1), (W - 2, top_y + 5), (W - 10, top_y + 5)])
         if top + visible < len(rows):
-            pygame.draw.polygon(screen, DIM, [(122, 127), (126, 123), (118, 123)])
+            pygame.draw.polygon(screen, DIM, [(W - 6, 127), (W - 2, 123), (W - 10, 123)])
         lcd.flip()
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
@@ -387,10 +398,10 @@ def show_help(item):
 def message(title, *lines, color=ACCENT):
     screen.fill(BG)
     t = font_item.render(title, True, color)
-    screen.blit(t, ((128 - t.get_width()) // 2, 30))
+    screen.blit(t, ((W - t.get_width()) // 2, 30))
     for i, line in enumerate(lines):
         s = font_small.render(line, True, FG)
-        screen.blit(s, ((128 - s.get_width()) // 2, 62 + i * 14))
+        screen.blit(s, ((W - s.get_width()) // 2, 62 + i * 14))
     lcd.flip()
 
 
@@ -442,8 +453,14 @@ def poweroff():
         clock.tick(5)
 
 
+APP_SIZE = os.environ.get("LCD_APP_SIZE")   # the apps' size where the menu is wider (the uConsole: 720x720)
+WIDE_APPS = ("aquarium.py", "reader.py")    # these fill a wide screen themselves
+
+
 def run(cmd, cwd, env=None):
     """Run a program on the screen; its exit code."""
+    if APP_SIZE and not any(str(c).endswith(WIDE_APPS) for c in cmd):
+        env = dict(env or {}, LCD_SIZE=APP_SIZE)
     screen.fill(BG)
     lcd.flip()
     lcd.release_inputs()  # the game grabs the keys itself
@@ -549,6 +566,8 @@ while running:
             elif query and ev.key == pygame.K_ESCAPE:
                 query, sel, top = "", sel_in.get(folders.current, 0), 0
                 here = folders.items(folders.current)
+            elif DESKTOP and ev.key == pygame.K_ESCAPE:
+                running = False                 # out to the desktop
             elif ev.key == pygame.K_UP and here:
                 sel = (sel - 1) % len(here)
                 lcd.play("click")

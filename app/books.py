@@ -78,6 +78,8 @@ def load(path):
         return parse_txt(data, path)
     if zipfile.is_zipfile(io.BytesIO(data)):
         return _load_zip(data, path)
+    if b"<FictionBook" in data[:4096]:          # FB2 named otherwise (Calibre-Web sends plain FB2 as fb2+zip)
+        return parse_fb2(data, path)
     raise ValueError("unsupported file")
 
 

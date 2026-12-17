@@ -138,7 +138,7 @@ clock = pygame.time.Clock()
 
 
 def font(name, px):
-    size = px / lcd.S if lcd.S != 1 else int(px)
+    size = px * lcd.FONT_K / lcd.S if lcd.S != 1 else int(px)
     try:
         return pygame.font.Font(FONT_DIR + name, size)
     except (FileNotFoundError, OSError):

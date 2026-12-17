@@ -1,6 +1,8 @@
 """Book reader (EPUB / FB2 / TXT, also zipped, and PDF) for the LCD - library in ~/books.
 
-Library: UP/DOWN choose, PRESS / Enter open, KEY3 / Esc exit.
+Library: UP/DOWN choose, PRESS / Enter open, KEY3 / Esc exit. The OPDS catalogs of
+~/.config/lcdtoy/opds.json (Calibre-Web and the like) come first: their sections, the search, a book
+downloaded into ~/books/<catalog> and opened; a login asked for once and kept (see opds.py).
 Reading: RIGHT / DOWN / PRESS / Space / PgDn - next page, LEFT / UP / PgUp - previous,
 KEY2 / 2 / Tab - menu (contents, font size, theme, library), KEY3 / Esc - library,
 + / - font size, Home / End chapter start / end (keyboard). The position in every book is saved
@@ -25,6 +27,7 @@ sys.path.insert(0, HERE)
 import pygame  # noqa: E402
 import lcd  # noqa: E402
 import books  # noqa: E402
+import opds  # noqa: E402
 import pdfdoc  # noqa: E402
 
 BOOKS_DIR = os.path.expanduser(os.environ.get("LCD_BOOKS", "~/books"))
@@ -51,7 +54,7 @@ clock = pygame.time.Clock()
 
 def font(path, px):
     """A font px native pixels high (lcd scales logical sizes by lcd.S)."""
-    size = px / lcd.S if lcd.S != 1 else int(px)
+    size = px * lcd.FONT_K / lcd.S if lcd.S != 1 else int(px)
     try:
         return pygame.font.Font(path, size)
     except (FileNotFoundError, OSError):
@@ -59,6 +62,7 @@ def font(path, px):
 
 
 UI_PX = 14 if lcd.S > 1 else 8
+W = lcd.SCREEN_W   # the logical width: 128 on the LCDs, the whole width of a wide screen (the uConsole)
 ui = font(SANS, UI_PX)
 ui_bold = font(SANS.replace("Sans.ttf", "Sans-Bold.ttf"), UI_PX + (2 if lcd.S > 1 else 1))
 
@@ -120,9 +124,9 @@ def fit(s, f, width):
 def message(title, *lines):
     t = theme()
     screen.fill(t["bg"])
-    text(title, (64, 40), t["accent"], ui_bold, center=True)
+    text(title, (W / 2, 40), t["accent"], ui_bold, center=True)
     for i, line in enumerate(lines):
-        text(fit(line, ui, 120), (64, 58 + i * (ui.get_height() + 2)), t["fg"], center=True)
+        text(fit(line, ui, W - 8), (W / 2, 58 + i * (ui.get_height() + 2)), t["fg"], center=True)
     lcd.flip()
 
 
@@ -182,7 +186,7 @@ class Layout:
         self.book, self.ci = book, ci
         self.body = font(SERIF, px)
         self.head = font(SERIF_BOLD, px + max(1, px // 6))
-        self.width = 128 - 2 * M
+        self.width = W - 2 * M
         self.page_h = 128 - M - status_height() - 1
         self.images = images
         self.lines = []
@@ -437,11 +441,11 @@ class Reader:
             y += h
         # status line: chapter title, page in chapter, percentage
         sy = 128 - status_height()
-        pygame.draw.line(screen, t["dim"], (M, sy - 1), (125, sy - 1))
+        pygame.draw.line(screen, t["dim"], (M, sy - 1), (W - 3, sy - 1))
         right = "%d/%d  %d%%" % (self.pi + 1, len(lay.pages), self.percent())
         rw = ui.size(right)[0]
-        text(fit(self.book.chapters[self.ci].title, ui, 128 - 2 * M - rw - 4), (M, sy), t["dim"])
-        text(right, (125, sy), t["dim"], right=True)
+        text(fit(self.book.chapters[self.ci].title, ui, W - 2 * M - rw - 4), (M, sy), t["dim"])
+        text(right, (W - 3, sy), t["dim"], right=True)
         lcd.flip()
 
 
@@ -607,11 +611,11 @@ class PdfView:
         area = pygame.Rect(max(0, vx), max(0, vy), NW, NH)
         screen.blit(self.img, (max(0, -vx) / lcd.S, max(0, -vy) / lcd.S), area)
         if self.pan:
-            pygame.draw.rect(screen, t["accent"], (0, 0, 128, 128), 1)
+            pygame.draw.rect(screen, t["accent"], (0, 0, W, 128), 1)
         if busy or time.time() < self.status_until:
             sh = status_height()
             sy = 128 - sh
-            pygame.draw.rect(screen, t["bg"], (0, sy - 1, 128, sh + 1))
+            pygame.draw.rect(screen, t["bg"], (0, sy - 1, W, sh + 1))
             z = ZOOMS[self.zi]
             zs = "сторінка" if z == 0 else ("%g×" % z)
             left = "%d/%d  %s" % (self.page, self.doc.pages, "…" if busy else zs)
@@ -620,7 +624,7 @@ class PdfView:
             iw, ih = self.img.get_size()
             ph = sh - 2
             pw = max(3, ph * iw / ih)
-            px, py = 125 - pw, sy + 1
+            px, py = W - 3 - pw, sy + 1
             pygame.draw.rect(screen, t["dim"], (px, py, pw, ph), 1)
             fx, fy = max(0, vx) / iw, max(0, vy) / ih
             fw, fh = min(1, NW / iw), min(1, NH / ih)
@@ -741,20 +745,20 @@ def choose(title, items, sel=0, sub=None):
                 return None
         top = min(max(top, sel - visible + 1), sel)
         screen.fill(t["bg"])
-        text(fit(title, ui_bold, 122), (64, 2), t["accent"], ui_bold, center=True)
-        pygame.draw.line(screen, t["dim"], (M, head - 2), (125, head - 2))
+        text(fit(title, ui_bold, W - 6), (W / 2, 2), t["accent"], ui_bold, center=True)
+        pygame.draw.line(screen, t["dim"], (M, head - 2), (W - 3, head - 2))
         for i in range(top, min(top + visible, len(items))):
             y = head + (i - top) * row_h
             if i == sel:
-                pygame.draw.rect(screen, t["accent"], (1, y - 1, 126, row_h), border_radius=3)
+                pygame.draw.rect(screen, t["accent"], (1, y - 1, W - 2, row_h), border_radius=3)
             color = t["bg"] if i == sel else t["fg"]
-            text(fit(items[i], ui, 122), (M, y), color)
+            text(fit(items[i], ui, W - 6), (M, y), color)
             if sub and sub[i]:
-                text(fit(sub[i], ui, 122), (M, y + ui.get_linesize()), t["bg"] if i == sel else t["dim"])
+                text(fit(sub[i], ui, W - 6), (M, y + ui.get_linesize()), t["bg"] if i == sel else t["dim"])
         if top > 0:
-            pygame.draw.polygon(screen, t["dim"], [(122, head + 2), (126, head + 6), (118, head + 6)])
+            pygame.draw.polygon(screen, t["dim"], [(W - 6, head + 2), (W - 2, head + 6), (W - 10, head + 6)])
         if top + visible < len(items):
-            pygame.draw.polygon(screen, t["dim"], [(122, 127), (126, 123), (118, 123)])
+            pygame.draw.polygon(screen, t["dim"], [(W - 6, 127), (W - 2, 123), (W - 10, 123)])
         lcd.flip()
         clock.tick(20)
 
@@ -843,6 +847,135 @@ def wait_key():
         clock.tick(20)
 
 
+def text_input(title, value="", secret=False):
+    """A line typed on the keyboard (the end shown when it is long): the text, or None (Esc)."""
+    s = value
+    while True:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                raise SystemExit
+            if ev.type != pygame.KEYDOWN:
+                continue
+            if ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                return s
+            if ev.key == pygame.K_ESCAPE or (getattr(ev, "hat", False) and ev.key == pygame.K_3):
+                return None
+            if ev.key == pygame.K_BACKSPACE:
+                s = s[:-1]
+            elif ev.unicode and ev.unicode.isprintable():
+                s += ev.unicode
+        t = theme()
+        screen.fill(t["bg"])
+        text(fit(title, ui_bold, W - 8), (W / 2, 30), t["accent"], ui_bold, center=True)
+        shown = ("•" * len(s)) if secret else s
+        while shown and ui.size(shown + "_")[0] > W - 16:
+            shown = shown[1:]
+        y = 52
+        pygame.draw.rect(screen, t["dim"], (6, y - 3, W - 12, ui.get_linesize() + 5), 1, border_radius=3)
+        text(shown + ("_" if time.monotonic() % 1 < 0.5 else " "), (10, y), t["fg"])
+        text("Enter - готово, Esc - скасувати", (W / 2, y + ui.get_linesize() + 10), t["dim"], center=True)
+        lcd.flip()
+        clock.tick(20)
+
+
+# ---------------------------------------------------------------- OPDS catalogs
+
+def catalog_feed(cat, url):
+    """A feed of the catalog; the login asked for when it wants one. None after an error (shown)."""
+    name = cat.get("name") or cat["url"]
+    while True:
+        message("Каталог…", name)
+        try:
+            return opds.feed(cat, url)
+        except opds.AuthError:
+            if cat.get("user"):
+                message("Не пустило", name, "невірний логін або пароль")
+                wait_key()
+            user = text_input("Логін · " + name, cat.get("user", ""))
+            if user is None:
+                return None
+            password = text_input("Пароль · " + name, secret=True)
+            if password is None:
+                return None
+            opds.save_login(cat, user, password)
+        except Exception as e:  # no network, a bad answer
+            message("Каталог недоступний", name, str(e)[:60])
+            wait_key()
+            return None
+
+
+def browse(cat):
+    """The catalog's sections (› - deeper), the search, the next page; a book downloaded and opened."""
+    name = cat.get("name") or cat["url"]
+    stack, sels, feeds = [cat["url"]], [0], {}
+    while stack:
+        url = stack[-1]
+        f = feeds.get(url) or catalog_feed(cat, url)
+        if f is None:
+            return
+        feeds[url] = f
+        items, subs, acts = [], [], []
+        if f["search"]:
+            items.append("Пошук…")
+            subs.append("")
+            acts.append(("search", None))
+        for e in f["entries"]:
+            b = opds.best(e["acq"])
+            if b:
+                items.append(e["title"])
+                subs.append(" · ".join(x for x in (e["author"], b[1][1:]) if x))
+                acts.append(("book", (e, b)))
+            elif e["nav"]:
+                items.append(e["title"] + " ›")
+                subs.append(e["author"])
+                acts.append(("nav", e["nav"]))
+        if f["next"]:
+            items.append("Далі ›")
+            subs.append("")
+            acts.append(("nav", f["next"]))
+        if not items:
+            message(f["title"] or name, "тут порожньо")
+            wait_key()
+            stack.pop(), sels.pop()
+            continue
+        c = choose(f["title"] or name, items, min(sels[-1], len(items) - 1), subs if any(subs) else None)
+        if c is None:
+            stack.pop(), sels.pop()
+            continue
+        sels[-1] = c
+        kind, arg = acts[c]
+        if kind == "nav":
+            stack.append(arg)
+            sels.append(0)
+        elif kind == "search":
+            q = text_input("Пошук · " + name)
+            if q and q.strip():
+                try:
+                    stack.append(opds.search_url(cat, f["search"], q.strip()))
+                    sels.append(0)
+                except Exception as e:
+                    message("Пошук не вдався", str(e)[:60])
+                    wait_key()
+        else:
+            e, (href, ext) = arg
+            title = e["title"] + (" - " + e["author"] if e["author"] else "")
+            base = os.path.join(BOOKS_DIR, opds.safe_name(name), opds.safe_name(title))
+            have = [base + x for x in opds.BOOK_EXTS if os.path.exists(base + x)]   # downloaded before
+            path = have[0] if have else None
+            if path is None:
+                def progress(n):
+                    pygame.event.pump()
+                    message("Завантажую…", e["title"], "%d КБ" % (n // 1024))
+                try:
+                    progress(0)
+                    path = opds.download(cat, href, base + ext, progress)   # renamed for what it really is
+                except Exception as ex:
+                    message("Не вдалося завантажити", e["title"], str(ex)[:60])
+                    wait_key()
+                    continue
+            read(path)
+
+
 # ---------------------------------------------------------------- library
 
 def library():
@@ -854,24 +987,30 @@ def library():
             files += [os.path.join(root, n) for n in names if books.is_book(n)]
         info = state["books"]
         files.sort(key=lambda p: (-info.get(p, {}).get("time", 0), os.path.basename(p).lower()))
-        if not files:
+        cats = opds.catalogs()
+        if not files and not cats:
             message("Бібліотека порожня", "Покладіть .epub .fb2 .txt .pdf", "у теку " + BOOKS_DIR.replace(os.path.expanduser("~"), "~"))
             wait_key()
             return
-        titles, subs = [], []
+        titles = ["Мережа: " + (c.get("name") or c["url"]) for c in cats]
+        subs = ["каталог OPDS - розділи, пошук"] * len(cats)
         for p in files:
             i = info.get(p, {})
             titles.append(i.get("title") or os.path.basename(p))
             extra = ("%d%%" % i["pct"]) if "pct" in i else "нова"
             subs.append(("%s · %s" % (i["author"], extra)) if i.get("author") else extra)
         if state.get("last") in files and sel == 0:
-            sel = files.index(state["last"])
-        sel = min(sel, len(files) - 1)
+            sel = len(cats) + files.index(state["last"])
+        sel = min(sel, len(titles) - 1)
         choice = choose("Книжки (%d)" % len(files), titles, sel, subs)
         if choice is None:
             return
+        if choice < len(cats):
+            browse(cats[choice])
+            sel = choice
+            continue
         sel = 0
-        read(files[choice])
+        read(files[choice - len(cats)])
 
 
 try:

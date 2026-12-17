@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pico Toy
+Comment=The toy box: games, books, STAR TRADER, the aquarium...
+Exec=@REPO@/config/uconsole/pico-toy.sh
+Icon=@REPO@/config/uconsole/pico-toy.png
+Terminal=false
+Categories=Game;
