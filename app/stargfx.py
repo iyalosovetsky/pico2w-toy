@@ -1314,7 +1314,7 @@ class Dashboard:
 
     def draw(self, s, st):
         """st: fs as fv ct lt al sp rl dc (rl, dc -1..1), en [4], blips [(x, y, h, col)] in -1..1 of the range,
-        compass (x, y, front) or None, safe, missiles, warn."""
+        compass (x, y, front) or None, safe, missiles, warn, tgt (x, y, h) - the target's blip."""
         s.blit(self.bg, (0, VH))
         y0 = VH
         mag, yel, grn = self.mag, self.yel, self.grn
@@ -1338,6 +1338,10 @@ class Dashboard:
             ty = py - h * ry * 1.2
             line(s, col, (px, py), (px, ty), 1)
             rect(s, col, (px - 2, ty - 1, 5, 3))
+        tg = st.get("tgt")
+        if tg:                                       # the target's blip in a box
+            px, py = cx + tg[0] * rx, cy + tg[1] * ry - tg[2] * ry * 1.2
+            rect(s, self.mark, (px - 5, py - 4, 11, 9), 1)
         comp = st.get("compass")
         ccx, ccy = self.compass_centre()
         if comp:

@@ -523,10 +523,11 @@ query = ""      # letters typed: the items found in every folder instead of the 
 idle_t = time.monotonic()   # the last key: the screensaver after saver_after() seconds without one
 SAVER = next((it for it in ITEMS if it[0] == "SCREENSAVER"), None)
 # the screensavers take turns, SAVER_TURN seconds each (exit code 3 - the turn is over): the fractals and STAR
-# TRADER playing itself (its sounds turned down)
+# TRADER playing itself (silent: no sound card opened, no sounds made)
 SAVER_TURN = 300
 SAVERS = ([(SAVER[2], SAVER[3], None)] if SAVER else []) + \
-    [(["/usr/bin/python3", HERE + "/startrader.py", "--demo"], HERE, None) for it in ITEMS if it[0] == "STAR TRADER"]
+    [(["/usr/bin/python3", HERE + "/startrader.py", "--demo"], HERE, {"LCD_SOUND": "0"})
+     for it in ITEMS if it[0] == "STAR TRADER"]
 saver_i = 0
 AQUARIUM = next((it for it in ITEMS if it[0] == "AQUARIUM"), None)
 if AQUARIUM and aquarium_at_boot():   # the device has just been switched on: the tank first, the menu after

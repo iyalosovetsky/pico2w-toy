@@ -18,7 +18,8 @@ escape capsule).
 
 Keys: ← → (or [ ]) - roll, ↑ ↓ - pitch (↑ dives, like a stick; i - the other way), Space / = - faster,
 / / - - slower, a / Enter - the laser, m - a missile at the ship in the sights, c - the docking computer,
-e - the ECM, g - the chart, h - hyperspace, j - the jump drive, Tab - the look, Esc - the pause menu. HAT: the joystick, KEY1 faster,
+e - the ECM, t - the target (its panel: the hologram, the hull, the scan - the pilot, the rank, the bounty;
+again - the next one), g - the chart, h - hyperspace, j - the jump drive, Tab - the look, Esc - the pause menu. HAT: the joystick, KEY1 faster,
 KEY2 slower, KEY3 - the menu.
 """
 import json
@@ -35,6 +36,7 @@ import stargfx as gfx                 # before lcd.init(): it keeps pygame's own
 import lcd
 import starmusic
 import stargalaxy as galaxy
+import starmedals
 
 screen = lcd.init()
 clock = pygame.time.Clock()
@@ -86,12 +88,25 @@ LASERS = {"pulse": (LASER_EVERY, 1, 0.065), "beam": (0.1, 1, 0.045), "military":
 RANKS = [(0, "Нешкідливий"), (5, "Майже нешкідливий"), (12, "Слабкий"), (25, "Середній"), (50, "Вище середнього"),
          (100, "Вправний"), (250, "Небезпечний"), (600, "Смертоносний"), (1500, "ЕЛІТА")]
 BOUNTY = {"vovk": (120, 220), "shulika": (30, 70), "osa": (12, 30), "truten": (5, 10), "vulyk": (200, 400)}
+# an AI ship turns at most this fast, and no faster than its pull allows at the speed it flies: a fast ship
+# swings wide (the radius v / rate), so a slow one turning inside its circle gets on its tail
+TURN_G = float(os.environ.get("STAR_TURN_G", "800"))     # m/s2 across the flight
 TURN_RATE = {"groza": 2.1, "vovk": 1.0, "yastrub": 1.7, "osa": 1.6, "shulika": 1.25, "sokil": 1.5, "truten": 2.0, "vulyk": 0.6}
 CARGO_MAX = 20                        # tonnes (every unit of any good takes a place); +15 with the big bay
 JUMP_SPEED = 26000.0                  # the in-system jump drive: world units a second
 HYPER_COUNT = 10                      # seconds of the hyperspace countdown
 SAVE = os.path.expanduser("~/.config/lcdtoy/startrader-save.json")
 MISJUMP = float(os.environ.get("STAR_MISJUMP", "0.06"))   # a hyperspace jump going wrong: out between the stars
+TARGET_RANGE = 30000.0                # t picks a target out to here (the scanner shows 12000)
+SCAN_SECS = {"kontejner": 0.5, "asteroid": 0.5, "rocket": 0.3, "kapsula": 0.8}   # the rest: 2 s in the scanner's reach
+# the pilots the target panel names after a scan, their combat ranks by the ship
+PILOT_FIRST = ["Остап", "Марта", "Тарас", "Ярина", "Богдан", "Леся", "Максим", "Соломія", "Назар", "Оксана",
+               "Данило", "Ганна", "Святослав", "Зоряна", "Мирон", "Ірина", "Захар", "Устина", "Гордій", "Віра"]
+PILOT_LAST = ["Бурлака", "Вітрило", "Чорногуз", "Зоряний", "Кобза", "Сірко", "Гайдамака", "Залізняк", "Довбуш",
+              "Коваль", "Грім", "Лелека", "Мороз", "Шаблюк", "Хмара", "Сокира", "Тополя", "Пугач", "Вовчок", "Іскра"]
+PILOT_NICK = ["Лютий", "Кривий", "Рудий", "Сивий", "Чорний", "Безвусий", "Одноокий", "Шалений"]
+PILOT_RANK = {"chumak": (0, 3), "mazha": (0, 2), "osa": (1, 4), "shulika": (2, 5), "vovk": (4, 7), "yastrub": (4, 7),
+              "sokil": (3, 6), "groza": (6, 8)}
 
 
 def cross(a, b):
@@ -156,6 +171,11 @@ def turn_to(R, d, rate, dt, roll=0.0):
     if roll:
         R = turn(R, roll * dt, 0, 0)
     return R
+
+
+def agility(s, default):
+    """How fast an AI ship can turn now (rad/s): its own rate, or what its pull allows at this speed."""
+    return min(TURN_RATE.get(s.kind, default), TURN_G / max(1.0, s.speed))
 
 
 def clamp(v, lo, hi):
@@ -234,6 +254,8 @@ class Ship:
         self.mission = None
         self.missile = False                  # a pirate's one missile
         self.by_player = False                # the player's laser or missile hit it last
+        self.scan = 0.0                       # how far the player's scan of it has got (1 - known)
+        self.pilot = None                     # (name, rank) once scanned
 
 
 class Blast:
@@ -464,7 +486,7 @@ class World:
         dist = length(d)
         if s.break_dir is None:
             s.break_dir = unit(np.array([self.rnd.gauss(0, 1) for _ in range(3)])) * 0.3
-        s.R = turn_to(s.R, unit(unit(d) + s.break_dir), TURN_RATE.get(s.kind, 1.0) * 0.9, dt, 0.6)
+        s.R = turn_to(s.R, unit(unit(d) + s.break_dir), agility(s, 1.0) * 0.9, dt, 0.6)
         s.speed = min(top, s.speed + 500 * dt)
         if dist > 14000:
             s.gone = True
@@ -475,7 +497,7 @@ class World:
         come round again; badly hit - run for it."""
         d = pl.pos - s.pos
         dist = length(d)
-        rate = TURN_RATE.get(s.kind, 1.2)
+        rate = agility(s, 1.2)
         if s.mode == "flee":
             self.run_away(s, dt, pl, 1450.0)
             return
@@ -484,10 +506,10 @@ class World:
             s.break_dir = None
             self.events.append(("flee", s))
             return
-        if s.mode == "break":
+        if s.mode == "break":                          # on past us and out, then round again: a tail to chase
             s.break_t -= dt
-            s.R = turn_to(s.R, s.break_dir, rate, dt, 1.2)
-            s.speed = min(1400.0, s.speed + 400 * dt)
+            s.R = turn_to(s.R, s.break_dir, rate, dt, 0.6)
+            s.speed = min(1300.0, s.speed + 300 * dt)
             if s.break_t <= 0 or dist > 6000:
                 s.mode = "attack"
             return
@@ -505,11 +527,11 @@ class World:
         top = {"groza": 1500.0, "yastrub": 1550.0, "vovk": 1150.0}.get(s.kind, 1300.0)
         s.speed += clamp((top if dist > 2500 else top * 0.65) - s.speed, -500 * dt, 400 * dt)
         head_on = float(np.dot(s.R[:, 2], pl.R[:, 2])) < -0.6           # coming at each other
-        if dist < 700 or (head_on and dist < 1400):
+        if dist < 900 or (head_on and dist < 1600):
             s.mode = "break"
-            s.break_t = self.rnd.uniform(1.8, 3.2)
+            s.break_t = self.rnd.uniform(4.0, 6.5)
             side = cross(want, np.array([self.rnd.gauss(0, 1) for _ in range(3)]))
-            s.break_dir = unit(unit(side) - want * 0.4)
+            s.break_dir = unit(s.R[:, 2] + unit(side) * 0.45)     # not a hairpin across our nose
             return
         s.fire_t -= dt
         if s.kind in ("shulika", "groza", "vovk", "yastrub") and s.missile and 2500 < dist < 7000 and \
@@ -733,6 +755,8 @@ class Game:
         self.beam_end = None
         self.beam_hit = False
         self.lock = None
+        self.tgt = None                                # the target (t): its panel, its scan
+        self.aim, self.aim_t = None, 0.0               # the HAT: a ship held in the crosshair becomes it
         self.hyper_t = None
         self.jump_t = 0.0
         self.thrust = 0.0
@@ -778,6 +802,8 @@ class Game:
         self.missiles = MISSILES
         self.equip = set()
         self.laser = "pulse"
+        self.stats = {}                                # the medals' counts: bounty, trade, pods, hives, systems
+        self.medals_had = set()
         self.world = World(self.gal[self.here])
 
     def system(self):
@@ -794,7 +820,7 @@ class Game:
             return
         data = {"galaxy": self.galnum, "here": self.here, "target": self.target, "credits": round(self.credits, 1), "cargo": self.cargo,
                 "kills": self.kills, "legal": self.legal, "missions": self.missions, "missiles": self.missiles, "equip": sorted(self.equip),
-                "laser": self.laser,
+                "laser": self.laser, "stats": self.stats,
                 "fuel": round(self.fuel, 2), "visits": {str(k): v for k, v in self.visits.items()}}
         try:
             os.makedirs(os.path.dirname(SAVE), exist_ok=True)
@@ -833,16 +859,52 @@ class Game:
         self.equip = set(d.get("equip", []))
         self.laser = d.get("laser", "pulse") if d.get("laser") in LASERS else "pulse"
         self.rank_name = self.rank()
+        self.stats = dict(d.get("stats", {}))
+        self.stats.setdefault("systems", len(self.visits))
+        self.medals_had = self.medals()
         self.world = World(self.gal[self.here])
+
+    def count(self, key, n=1):
+        self.stats[key] = self.stats.get(key, 0) + n
+
+    def medal_progress(self, key):
+        """How far to a medal: (have, goal)."""
+        st, m = self.stats, self.missions
+        return {"blood": (self.kills, 1), "hunter": (st.get("bounty", 0), 1000),
+                "travel": (max(st.get("systems", 0), len(self.visits)), 20), "trade": (int(st.get("trade", 0)), 5000),
+                "rescue": (st.get("pods", 0), 5), "xeno": (st.get("hives", 0), 1),
+                "groza": (int(m.get("groza", {}).get("state") == "done"), 1),
+                "docs": (int(m.get("docs", {}).get("state") == "done"), 1),
+                "galaxy": (min(1, max(self.galnum, st.get("galaxies", 0))), 1),
+                "elite": (self.kills, RANKS[-1][0])}[key]
+
+    def medals(self):
+        return {m[0] for m in starmedals.MEDALS if self.medal_progress(m[0])[0] >= self.medal_progress(m[0])[1]}
+
+    def check_medals(self, station=False):
+        """A medal just earned: said in flight, a notice with the medal itself at the station."""
+        now = self.medals()
+        for m in starmedals.MEDALS:
+            if m[0] in now and m[0] not in self.medals_had:
+                if station:
+                    self.notices.append(("НАГОРОДА", "Командире, вас нагороджено медаллю «%s» - %s." % (m[1], m[2]),
+                                         m[0]))
+                else:
+                    self.say("Нагорода: медаль «%s»!" % m[1], 4)
+                    self.sfx.play("lock")
+        self.medals_had = now
 
     def dock(self):
         """At the station: the police look in the hold (strict states), missions move on, a fresh market for
         this visit, the game saved (the old way: only when docked)."""
+        if not self.visits.get(self.here):
+            self.count("systems")
         self.visits[self.here] = self.visits.get(self.here, 0) + 1
         self.market = [list(x) for x in galaxy.market(self.system(), self.visits[self.here])]
         self.inspect()
         self.hand_over()
         self.mission_step()
+        self.check_medals(True)
         self.save()
 
     def hand_over(self):
@@ -1093,6 +1155,7 @@ class Game:
             return "hyper"
         w.update_ships(dt, self.pos, self)
         self.weapons(dt)
+        self.track_target(dt)
         if self.dead:
             return "dead"
         # recharge: the banks slowly, the shields from the banks
@@ -1216,8 +1279,11 @@ class Game:
                     self.say("«Гроза» знищена! Нагорода - на станції", 4)
                 if ship.by_player and ship.kind not in ("rocket", "kontejner", "asteroid"):
                     self.kills += 1
+                    if ship.kind == "vulyk":
+                        self.count("hives")
                     if ship.bounty:
                         self.credits += ship.bounty
+                        self.count("bounty", ship.bounty)
                         self.say("Знищено: %s · нагорода %d Кр" % (gfx.TYPES[ship.kind][0], ship.bounty), 3)
                     elif not ship.hostile:
                         self.crime(40 if ship.kind == "sokil" else 15)
@@ -1268,6 +1334,8 @@ class Game:
             elif kind == "pirates":
                 self.say("УВАГА: пірати! (%d)" % ship, 3)
                 lcd.play("error")
+        if w.events:
+            self.check_medals()
         w.events.clear()
 
     def rank(self):
@@ -1366,6 +1434,8 @@ class Game:
             c.gone = True
             w.ships = [x for x in w.ships if not x.gone]
             self.prisoners[c.pod] = self.prisoners.get(c.pod, 0) + 1
+            self.count("pods")
+            self.check_medals()
             self.sfx.play("scoop")
             self.say("Капсула на борту: %s" % ("пілот-пірат" if c.pod == "pirate" else "врятований пілот"), 2.5)
             return
@@ -1521,6 +1591,7 @@ class Game:
         self.draw_beams(view)
         self.draw_enemy_fire(view)
         self.draw_lock(view)
+        self.draw_target(view)
         col = gfx.WIRE if st == "wire" else (220, 225, 235)
         for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
             gfx.line(view, col, (CX + dx * 6, CY + dy * 6), (CX + dx * 16, CY + dy * 16))
@@ -1706,10 +1777,232 @@ class Game:
         view.blit(t2, (cx + r + 6, VH - 14))
         return 30
 
+    # -- the target: t picks it, the ship's computer scans it, a panel tells who it is
+
+    def pick_target(self):
+        """t: the ship nearest the crosshair (within 60 degrees, out to TARGET_RANGE); again - the next one
+        further off it; after the last - none."""
+        fwd = self.VR[:, 2]
+        near = []
+        for s in self.world.ships:
+            d = s.pos - self.pos
+            L = length(d)
+            if 1 < L < TARGET_RANGE:
+                c = float(np.dot(d, fwd)) / L
+                if c > 0.5:
+                    near.append((c, s))
+        ships = [s for c, s in sorted(near, key=lambda t: -t[0])]
+        if self.tgt in ships:
+            i = ships.index(self.tgt) + 1
+            self.tgt = ships[i] if i < len(ships) else None
+        else:
+            self.tgt = ships[0] if ships else None
+        lcd.play("click" if self.tgt is not None else "move")
+
+    def track_target(self, dt):
+        """The target lost when it is gone or far; the scan goes on while it is ahead within the scanner's
+        reach. On the HAT (no key for it) a ship held in the crosshair for a moment becomes the target."""
+        s = self.tgt
+        if s is not None and (s.gone or length(s.pos - self.pos) > TARGET_RANGE * 1.2):
+            self.tgt = s = None
+        fwd = self.VR[:, 2]
+        if gfx.HAT:
+            aim = None
+            for o in self.world.ships:
+                d = o.pos - self.pos
+                L = length(d)
+                if 1 < L < SCAN_RANGE and float(np.dot(d, fwd)) / L > 0.985:
+                    if aim is None or L < length(aim.pos - self.pos):
+                        aim = o
+            if aim is not self.aim:
+                self.aim, self.aim_t = aim, 0.0
+            self.aim_t += dt
+            if aim is not None and aim is not s and self.aim_t > 0.6:
+                self.tgt = s = aim
+        if s is None or s.scan >= 1:
+            return
+        d = s.pos - self.pos
+        L = length(d)
+        if L < SCAN_RANGE and float(np.dot(d, fwd)) / L > 0.8:
+            s.scan = min(1.0, s.scan + dt / SCAN_SECS.get(s.kind, 2.0))
+            if s.scan >= 1:
+                lcd.play("check")
+                if s.bounty and self.msg_t < self.t + 1:
+                    self.say("%s у розшуку: %d Кр" % (gfx.TYPES[s.kind][0], s.bounty), 2.5)
+
+    def identity(self, s):
+        """What the scan tells: [(text, colour)] lines after the name and the hull - the pilot, the rank, the
+        legal status and the bounty; a canister's goods, a capsule's pilot, an asteroid's ore."""
+        wire = self.style == "wire"
+        hi, lo = (gfx.WIRE, gfx.WIRE_DIM) if wire else ((235, 232, 220), (150, 170, 200))
+        def c(col):
+            return gfx.WIRE if wire else col
+        k = s.kind
+        if k == "kontejner":
+            g = galaxy.GOODS[s.item]
+            out = [("Вміст: %s" % g[0], hi), ("1 %s" % g[1], lo)]
+            if not g[6]:
+                out[1] = ("1 %s · контрабанда" % g[1], c((255, 110, 90)))
+            return out + [("підберіть повільно, носом", lo)]
+        if k == "kapsula":
+            if s.pod == "pirate":
+                return [("Пілот-пірат", c((255, 110, 90))), ("поліції - 60 Кр", lo), ("підберіть повільно", lo)]
+            return [("Цивільний пілот", c((120, 230, 140))), ("врятувати - 25 Кр", lo), ("підберіть повільно", lo)]
+        if k == "asteroid":
+            return [("Руда: %s" % galaxy.GOODS[12][0], hi), ("розбийте лазером,", lo), ("підберіть уламки", lo)]
+        if k == "rocket":
+            ours = s.role == "missile"
+            return [("наша" if ours else "ворожа, по нас", c((120, 230, 140) if ours else (255, 110, 90))),
+                    ("" if ours else ("e - РЕБ" if "ecm" in self.equip else "збийте її лазером"), lo)]
+        if s.pilot is None:
+            r = random.Random(id(s) ^ int(self.t * 1000))
+            name = "%s %s" % (r.choice(PILOT_FIRST), r.choice(PILOT_LAST))
+            if k in ("vulyk", "truten"):
+                name = "невідомий розум"
+            elif k == "sokil":
+                name = "Інспектор " + r.choice(PILOT_LAST)
+            elif k in ("shulika", "vovk") or (s.hostile and s.bounty):
+                name = "%s %s" % (r.choice(PILOT_NICK), r.choice(PILOT_LAST))
+            lo_, hi_ = PILOT_RANK.get(k, (0, 4))
+            rank = "?" if k in ("vulyk", "truten") else RANKS[r.randint(lo_, hi_)][1]
+            s.pilot = (name, rank)
+        if k in ("vulyk", "truten"):
+            legal = ("Чужинці", (140, 255, 160))
+        elif s.mission == "groza":
+            legal = ("Розшук · викрадач", (255, 90, 200))
+        elif s.bounty:
+            legal = ("РОЗШУК", (255, 90, 70))
+        elif k == "sokil":
+            legal = ("Поліція", (90, 170, 255))
+        elif s.hostile:
+            legal = ("Ворожий", (255, 160, 60))
+        else:
+            legal = ("Чистий", (120, 230, 140))
+        text = legal[0] + (" · %d Кр" % s.bounty if s.bounty else "")
+        return [("Пілот: " + s.pilot[0], hi), ("Ранг: " + s.pilot[1], lo), (text, c(legal[1]))]
+
+    def target_colour(self, s):
+        if self.style == "wire":
+            return gfx.WIRE
+        return (255, 80, 60) if s.hostile or s.role == "emissile" else s.colour
+
+    def draw_target(self, view):
+        """The target: a diamond round it (an arrow by the crosshair when it is off the screen) and its panel on
+        the left - a hologram turning, the name, the role, the distance, the hull, then what the scan read."""
+        s = self.tgt
+        if s is None:
+            return
+        col = self.target_colour(s)
+        self.draw_target_panel(view, s, col)
+        c = self.VR.T @ (s.pos - self.pos)
+        x = y = None
+        if c[2] > gfx.NEAR:
+            x, y = CX + c[0] * F / c[2], CY - c[1] * F / c[2]
+        if x is not None and 0 <= x < W and 0 <= y < VH:
+            r = max(7.0, s.me.radius * F / c[2] * 1.15)
+            gfx.lines(view, col, True, [(x, y - r), (x + r, y), (x, y + r), (x - r, y)], 1)
+        else:                                          # off the screen: an arrow round the crosshair, the way to turn
+            a = math.atan2(-c[1], c[0])
+            ex, ey = CX + math.cos(a) * 30, CY + math.sin(a) * 30
+            u, v = math.cos(a), math.sin(a)
+            gfx.poly(view, col, [(ex + u * 9, ey + v * 9), (ex - v * 6, ey + u * 6), (ex + v * 6, ey - u * 6)])
+
+    def draw_target_panel(self, view, s, col):
+        wire = self.style == "wire"
+        fb, fs = self.fonts["label"], self.fonts["small"]
+        hi = gfx.WIRE if wire else (235, 232, 220)
+        lo = gfx.WIRE_DIM if wire else (150, 170, 200)
+        name, role = gfx.TYPES[s.kind][:2]
+        dist = length(s.pos - self.pos)
+        far = "%.1f км" % (dist / 1000) if dist >= 1000 else "%d м" % dist
+        lines_ = [] if s.scan < 1 else self.identity(s)
+        hat = gfx.HAT
+        pw = 138 if hat else 124
+        x0, y0 = 2 if hat else 4, 28 if hat else 36
+        holo = 0 if hat else 40
+        rows = 1 + (0 if hat else 1) + 1 + (1 if s.scan < 1 else (1 if hat else len(lines_)))
+        rh = fs.get_height()
+        ph = 4 + holo + rows * rh + 6
+        if wire:
+            gfx.rect(view, gfx.WIRE, (x0, y0, pw, ph), 1)
+        else:
+            box = pygame.Surface((pw, ph), pygame.SRCALPHA)
+            box.fill((6, 10, 24, 165))
+            view.blit(box, (x0, y0))
+            gfx.rect(view, gfx.shade(col, 0.5), (x0, y0, pw, ph), 1)
+            for cx, cy, dx, dy in ((x0, y0, 1, 1), (x0 + pw - 1, y0, -1, 1), (x0, y0 + ph - 1, 1, -1),
+                                   (x0 + pw - 1, y0 + ph - 1, -1, -1)):
+                gfx.line(view, col, (cx, cy), (cx + dx * 8, cy), 1)
+                gfx.line(view, col, (cx, cy), (cx, cy + dy * 8), 1)
+        y = y0 + 3
+        if holo:                                        # the hologram: the ship turning over a ring
+            sub = view.subsurface((x0 + 2, y, pw - 4, holo))
+            hx, hy = sub.get_width() / 2, holo / 2
+            gfx.ellipse(sub, gfx.WIRE_DIM if wire else gfx.shade(col, 0.35), (hx - 30, holo - 11, 60, 10), 1)
+            z = s.me.radius * F / (holo * 0.42)
+            gfx.draw_mesh(sub, s.me, spin_matrix(self.t * 0.8, -0.45), np.array((0.0, 0.0, z)), F, hx, hy - 2,
+                          np.array(HANGAR_L), self.style, detail=False)
+            img = fs.render(far, True, hi)
+            sub.blit(img, (sub.get_width() - img.get_width() - 1, 0))
+            y += holo
+        tw = pw - 8
+        img = gfx.fit(fb.render(name.upper(), True, col), tw - (0 if not hat else fs.size(far)[0] + 6))
+        view.blit(img, (x0 + 4, y))
+        if hat:
+            im2 = fs.render(far, True, hi)
+            view.blit(im2, (x0 + pw - 4 - im2.get_width(), y))
+        y += rh
+        if not hat:
+            view.blit(gfx.fit(fs.render(role, True, lo), tw), (x0 + 4, y))
+            y += rh
+        # the hull: a bar in segments (one a hit, while they fit)
+        lab = fs.render("Корпус", True, lo) if not hat else None
+        bx = x0 + 4 + (lab.get_width() + 4 if lab else 0)
+        if lab:
+            view.blit(lab, (x0 + 4, y))
+        bw, bh = x0 + pw - 4 - bx, max(4, rh // 2)
+        by = y + (rh - bh) // 2
+        frac = max(0.0, s.hp) / max(1, s.max_hp)
+        hc = gfx.WIRE if wire else ((120, 230, 140) if frac > 0.6 else (255, 210, 90) if frac > 0.3 else (255, 90, 70))
+        gfx.rect(view, gfx.WIRE_DIM if wire else (40, 46, 64), (bx, by, bw, bh), 1)
+        n = s.max_hp if s.max_hp <= 12 else 0
+        if n > 1:
+            sw = (bw - 2) / float(n)
+            for i in range(max(0, int(round(frac * n)))):
+                gfx.rect(view, hc, (bx + 1 + i * sw, by + 1, max(1, sw - 1), bh - 2))
+        elif frac > 0:
+            gfx.rect(view, hc, (bx + 1, by + 1, max(1, (bw - 2) * frac), bh - 2))
+        y += rh
+        if s.scan < 1:
+            d = s.pos - self.pos
+            ahead = float(np.dot(d, self.VR[:, 2])) / max(1.0, dist) > 0.8
+            if dist >= SCAN_RANGE or not ahead:
+                text = "підлетіть ближче" if dist >= SCAN_RANGE else "наведіть на ціль"
+                view.blit(gfx.fit(fs.render(text, True, lo), tw), (x0 + 4, y))
+            else:
+                lab = fs.render("Скан", True, lo)
+                view.blit(lab, (x0 + 4, y))
+                bx = x0 + 8 + lab.get_width()
+                bw = x0 + pw - 4 - bx
+                gfx.rect(view, gfx.WIRE_DIM if wire else (40, 46, 64), (bx, by + rh, bw, bh), 1)
+                sc = gfx.WIRE if wire else (90, 200, 255)
+                gfx.rect(view, sc, (bx + 1, by + rh + 1, max(1, (bw - 2) * s.scan), bh - 2))
+                if int(self.t * 6) % 2:                 # the sweep blinking over it
+                    xx = bx + 1 + (bw - 2) * s.scan
+                    gfx.line(view, sc, (xx, by + rh - 1), (xx, by + rh + bh), 1)
+            return
+        if hat:                                         # one line: a ship's law, a canister's goods
+            lines_ = lines_[-1:] if s.pilot is not None else lines_[:1]
+        for text, c in lines_:
+            if text:
+                view.blit(gfx.fit(fs.render(text, True, c), tw), (x0 + 4, y))
+            y += rh
+
     def dash_state(self):
         w = self.world
         RT = self.R.T
         blips = []
+        tgt = None
         for s in w.ships + [None]:
             p, col = (s.pos, (255, 60, 50) if s.hostile else s.colour) if s else (w.st_pos, (120, 255, 140))
             c = RT @ (p - self.pos)
@@ -1717,10 +2010,12 @@ class Game:
             if bx * bx + by * by < 1:
                 blips.append((bx, by, c[1] / SCAN_RANGE, col if self.style != "wire" else
                               ((190, 255, 200) if s is None else gfx.WIRE)))
+                if s is not None and s is self.tgt:
+                    tgt = (bx, by, c[1] / SCAN_RANGE)
         dist_st = length(w.st_pos - self.pos)
         safe = dist_st < SAFE_ZONE
-        tgt = w.st_pos if safe else np.zeros(3)
-        d = unit(RT @ (tgt - self.pos))
+        home = w.st_pos if safe else np.zeros(3)
+        d = unit(RT @ (home - self.pos))
         if w.deep:
             safe = False
         alt = (length(self.pos) - w.planet_r) / w.planet_r
@@ -1728,7 +2023,7 @@ class Game:
         return dict(fs=self.fs, as_=self.as_, fv=self.fuel / galaxy.JUMP_MAX, ct=max(0.08, self.heat()), lt=min(1.0, self.laser_temp), al=clamp(alt, 0, 1),
                     sp=self.speed / MAX_SPEED, missiles=self.missiles,
                     rl=self.roll / ROLL_MAX, dc=self.pitch / PITCH_MAX, en=en, blips=blips,
-                    compass=None if w.deep else (d[0], d[1], d[2] > 0), safe=safe, t=self.t, **{"as": self.as_})
+                    compass=None if w.deep else (d[0], d[1], d[2] > 0), safe=safe, tgt=tgt, t=self.t, **{"as": self.as_})
 
     def draw(self, dt):
         self.draw_view(frame, dt)
@@ -2046,6 +2341,9 @@ def station_screen(game):
                     game.toggle_style()
                 else:
                     return "quit"
+                game.check_medals(True)
+                while game.notices:
+                    notice_screen(game, *game.notices.pop(0))
                 game.save()
             elif ev.key == pygame.K_ESCAPE or (hat and ev.key == pygame.K_3):
                 return "quit"
@@ -2092,8 +2390,9 @@ def station_screen(game):
         clock.tick(30)
 
 
-def notice_screen(game, title, text):
-    """A message at the station - customs, a mission's briefing, a reward: the text types itself out."""
+def notice_screen(game, title, text, medal=None):
+    """A message at the station - customs, a mission's briefing, a reward (a medal: drawn above the text):
+    the text types itself out."""
     f = gfx.font("DejaVuSansCondensed.ttf", 12)
     fh = gfx.font("DejaVuSans-Bold.ttf", 15)
     t0 = time.monotonic()
@@ -2116,6 +2415,10 @@ def notice_screen(game, title, text):
         img = gfx.fit(fh.render(title, True, c["sel"]), W - 24)
         frame.blit(img, (W / 2 - img.get_width() / 2, 16))
         y = 24 + img.get_height() + 8
+        if medal:
+            r = 15 * gfx.UI if gfx.HAT else 30
+            starmedals.medal(frame, medal, W / 2, y + r * 2.2, r, True, game.style == "wire")
+            y += int(r * 3.4) + 6
         left = n
         for ln in lines_:
             if left <= 0 or y > H - 40:
@@ -2194,6 +2497,7 @@ def market_screen(game):
                     game.cargo[sel] -= n
                     game.market[sel][1] += n
                     game.credits += n * price
+                    game.count("trade", n * price)
                     lcd.play("chip")
                 else:
                     lcd.play("error")
@@ -2354,58 +2658,221 @@ def buy(game, item):
 
 
 def status_screen(game):
-    """The commander: where, money, fuel, the record with the law, the combat rank, the kills, the hold."""
+    """The commander, three pages (← → between them): the rank's insignia and the ribbons of the medals
+    earned, where, money, fuel, the law, the missions; the medals (↑ ↓ - one by one, what each is for and
+    how far to it); the ship - the hologram, the laser, the missiles, the equipment, the hold."""
     f = gfx.font("DejaVuSansCondensed.ttf", 12)
     fb = gfx.font("DejaVuSansCondensed-Bold.ttf", 12)
+    fs = gfx.font("DejaVuSansCondensed.ttf", 10)
     fh = gfx.font("DejaVuSans-Bold.ttf", 15)
+    fr = gfx.font("DejaVuSans-Bold.ttf", 14)
+    page, msel = 0, 0
+    pages = ("КОМАНДИР", "НАГОРОДИ", "КОРАБЕЛЬ")
+    t0 = time.monotonic()
     while True:
         for ev in events():
             if ev.type == pygame.QUIT:
                 return
-            if ev.type == pygame.KEYDOWN:
-                if ev.key == pygame.K_TAB:
-                    game.toggle_style()
-                else:
-                    return
+            if ev.type != pygame.KEYDOWN:
+                continue
+            if ev.key == pygame.K_TAB:
+                game.toggle_style()
+            elif ev.key in (pygame.K_RIGHT, pygame.K_RIGHTBRACKET):
+                page = (page + 1) % len(pages)
+                lcd.play("click")
+            elif ev.key in (pygame.K_LEFT, pygame.K_LEFTBRACKET):
+                page = (page - 1) % len(pages)
+                lcd.play("click")
+            elif ev.key in (pygame.K_UP, pygame.K_DOWN) and page == 1:
+                msel = (msel + (1 if ev.key == pygame.K_DOWN else -1)) % len(starmedals.MEDALS)
+                lcd.play("click")
+            elif ev.key in (pygame.K_UP, pygame.K_DOWN):
+                page = 1
+                lcd.play("click")
+            else:
+                return
         c = screen_colours(game)
+        wire = game.style == "wire"
         frame.fill(c["bg"])
-        img = gfx.fit(fh.render("СТАТУС КОМАНДИРА", True, c["hi"]))
-        frame.blit(img, (W / 2 - img.get_width() / 2, 6))
-        y = 14 + img.get_height()
-        legal = game.legal_name()
-        rows = [("Система", game.system().name), ("Кредити", "%.1f Кр" % game.credits),
-                ("Паливо", "%.1f св. р." % game.fuel), ("Закон", legal), ("Ранг", game.rank()),
-                ("Знищено", "%d" % game.kills), ("Лазер", {"pulse": "імпульсний", "beam": "променевий",
-                                                             "military": "військовий"}[game.laser]),
-                ("Ракети", "%d" % game.missiles)] + [(e[1], "✓") for e in EQUIPMENT
-                                                     if e[0] in game.equip]
-        for key, name in (("groza", "Місія «Гроза»"), ("docs", "Місія «Документи»")):
-            m = game.missions.get(key, {})
-            if m.get("state") in ("active", "killed"):
-                rows.append((name, game.gal[m["sys"]].name if m["state"] == "active" else "звітуйте на станції"))
-            elif m.get("state") == "done":
-                rows.append((name, "виконано"))
-        for k, v in rows:
-            col = c["warn"] if k == "Закон" and game.legal else (c["sel"] if k == "Ранг" else c["hi"])
-            frame.blit(f.render(k, True, c["lo"]), (10, y))
-            img = fb.render(v, True, col)
-            frame.blit(img, (W - 10 - img.get_width(), y))
-            y += f.get_height() + 3
-        y += 6
-        frame.blit(fb.render("Трюм: %d/%d т" % (game.held(), game.cargo_max()), True, c["hi"]), (10, y))
-        y += f.get_height() + 3
-        held = [(galaxy.GOODS[i][0], n, galaxy.GOODS[i][1]) for i, n in enumerate(game.cargo) if n]
-        if not held:
-            frame.blit(f.render("порожньо", True, c["lo"]), (20, y))
-        for name, n, unit_ in held:
-            if y > H - f.get_height() - 4:
-                break
-            frame.blit(f.render(name, True, c["lo"]), (20, y))
-            img = f.render("%d %s" % (n, unit_), True, c["hi"])
-            frame.blit(img, (W - 10 - img.get_width(), y))
-            y += f.get_height() + 1
+        img = gfx.fit(fh.render(pages[page], True, c["hi"]))
+        frame.blit(img, (W / 2 - img.get_width() / 2, 5))
+        for i in range(len(pages)):                    # the page dots, and the arrows either side
+            x = W / 2 + (i - 1) * 12
+            gfx.circle(frame, c["sel"] if i == page else c["lo"], (x, 12 + img.get_height()), 3 if i == page else 2)
+        gfx.poly(frame, c["lo"], [(8, 14), (14, 9), (14, 19)])
+        gfx.poly(frame, c["lo"], [(W - 8, 14), (W - 14, 9), (W - 14, 19)])
+        y = 18 + img.get_height()
+        t = time.monotonic() - t0
+        if page == 0:
+            status_commander(game, c, wire, y, f, fb, fs, fr)
+        elif page == 1:
+            status_medals(game, c, wire, y, msel, f, fb, fs, fr)
+        else:
+            status_ship(game, c, wire, y, t, f, fb, fs)
+        if not gfx.HAT:
+            img = fs.render("← → сторінки · Esc назад", True, c["lo"])
+            frame.blit(img, (W / 2 - img.get_width() / 2, H - img.get_height() - 3))
         show()
         clock.tick(20)
+
+
+def status_rows(rows, y, c, f, fb, bottom, ic=None):
+    """Rows of (pictogram, name, value, colour): the pictogram, the name on the left, the value on the right."""
+    rh = f.get_height() + (3 if gfx.HAT else 5)
+    s = rh - 3
+    for kind, k, v, col in rows:
+        if y + rh > bottom:
+            break
+        x = 10
+        if kind:
+            starmedals.icon(frame, kind, x + s / 2, y + rh / 2 - 1, s * 0.85, ic or c["lo"], c["bg"])
+            x += s + 6
+        frame.blit(f.render(k, True, c["lo"]), (x, y))
+        img = fb.render(v, True, col or c["hi"])
+        frame.blit(gfx.fit(img, W - 20 - x - f.size(k)[0]), (W - 10 - min(img.get_width(), W - 20 - x - f.size(k)[0]), y))
+        y += rh
+    return y
+
+
+def status_commander(game, c, wire, y, f, fb, fs, fr):
+    rank_i = max(i for i, (k, _) in enumerate(RANKS) if game.kills >= k)
+    s = 22 * gfx.UI if gfx.HAT else 42
+    cx = 12 + s * 1.15
+    starmedals.insignia(frame, rank_i, cx, y + s * 1.05, s, wire)
+    x = cx + s * 1.3 + 8
+    tw = W - 10 - x
+    img = gfx.fit(fr.render(game.rank(), True, c["sel"]), tw)
+    frame.blit(img, (x, y + 2))
+    yy = y + 4 + img.get_height()
+    frame.blit(gfx.fit(f.render("Знищено: %d" % game.kills, True, c["hi"]), tw), (x, yy))
+    yy += f.get_height() + 2
+    if rank_i + 1 < len(RANKS):                         # to the next rank: a bar
+        lo_, hi_ = RANKS[rank_i][0], RANKS[rank_i + 1][0]
+        frac = (game.kills - lo_) / float(hi_ - lo_)
+        bh = max(5, fs.get_height() // 2)
+        gfx.rect(frame, c["bar"], (x, yy + 2, tw, bh))
+        gfx.rect(frame, c["sel"], (x, yy + 2, max(1, tw * frac), bh))
+        yy += bh + 5
+        frame.blit(gfx.fit(fs.render("до «%s»: %d" % (RANKS[rank_i + 1][1], hi_ - game.kills), True, c["lo"]), tw),
+                   (x, yy))
+    else:
+        frame.blit(gfx.fit(fs.render("найвищий ранг", True, c["lo"]), tw), (x, yy))
+    y = max(y + int(s * 2.15), yy + fs.get_height()) + 4
+    # the ribbons of the medals earned, as on a uniform's chest
+    got = [m for m in starmedals.MEDALS if m[0] in game.medals()]
+    rw, rh = (int(22 * gfx.UI), int(7 * gfx.UI)) if gfx.HAT else (30, 10)
+    per = max(1, int((W - 20) // (rw + 3)))
+    if got:
+        for row in range(0, len(got), per):
+            part = got[row:row + per]
+            x = W / 2 - (len(part) * (rw + 3) - 3) / 2
+            for m in part:
+                starmedals.ribbon(frame, m[4], int(x), y, rw, rh, wire)
+                x += rw + 3
+            y += rh + 3
+    else:
+        img = fs.render("нагород ще немає", True, c["lo"])
+        frame.blit(img, (W / 2 - img.get_width() / 2, y))
+        y += img.get_height()
+    y += 6
+    sys_ = game.system()
+    rows = [("planet", "Система", sys_.name, None), ("coin", "Кредити", "%.1f Кр" % game.credits, None),
+            ("fuel", "Паливо", "%.1f св. р." % game.fuel, None),
+            ("shield", "Закон", game.legal_name(), c["warn"] if game.legal else c["ok"]),
+            ("flag", "Відвідано систем", "%d" % max(game.stats.get("systems", 0), len(game.visits)), None),
+            ("medal", "Медалі", "%d / %d" % (len(got), len(starmedals.MEDALS)), None),
+            ("galaxy", "Галактика", "%d" % (game.galnum + 1), None)]
+    for key, name in (("groza", "Місія «Гроза»"), ("docs", "Місія «Документи»")):
+        m = game.missions.get(key, {})
+        if m.get("state") in ("active", "killed"):
+            rows.append(("envelope", name, game.gal[m["sys"]].name if m["state"] == "active" else "звітуйте на станції",
+                         c["sel"]))
+    status_rows(rows, y, c, f, fb, H - (4 if gfx.HAT else fs.get_height() + 6))
+
+
+def status_medals(game, c, wire, y, sel, f, fb, fs, fr):
+    ms = starmedals.MEDALS
+    have = game.medals()
+    cols = 5
+    nrows = (len(ms) + cols - 1) // cols
+    info = fr.get_height() + f.get_height() * 2 + 14
+    bottom = H - info - (4 if gfx.HAT else fs.get_height() + 6)
+    cw, ch = (W - 8) / cols, (bottom - y) / nrows
+    r = min(cw * 0.36, ch / 3.3)
+    for i, m in enumerate(ms):
+        col, row = i % cols, i // cols
+        cx = 4 + cw * (col + 0.5)
+        cy = y + ch * row + ch * 0.62
+        if i == sel:
+            gfx.rect(frame, c["sel"], (cx - cw / 2 + 2, y + ch * row + 2, cw - 4, ch - 4), 1)
+        starmedals.medal(frame, m[0], cx, cy, r, m[0] in have, wire)
+    m = ms[sel]
+    have_, goal = game.medal_progress(m[0])
+    y = bottom + 4
+    gfx.rect(frame, c["lo"], (6, y, W - 12, info - 2), 1)
+    img = gfx.fit(fr.render(m[1], True, c["sel"] if m[0] in have else c["hi"]), W - 24)
+    frame.blit(img, (12, y + 3))
+    y += img.get_height() + 5
+    frame.blit(gfx.fit(f.render("За: " + m[2], True, c["hi"]), W - 24), (12, y))
+    y += f.get_height() + 2
+    if m[0] in have:
+        text, col = "отримано", c["ok"]
+    elif goal == 1:
+        text, col = "ще не отримано", c["lo"]
+    else:
+        text, col = "%d / %d" % (have_, goal), c["lo"]
+        bw = W - 24 - f.size(text)[0] - 8
+        gfx.rect(frame, c["bar"], (12, y + f.get_height() // 2 - 3, bw, 6))
+        gfx.rect(frame, c["sel"], (12, y + f.get_height() // 2 - 3, max(1, bw * min(1.0, have_ / float(goal))), 6))
+    img = f.render(text, True, col)
+    frame.blit(img, (W - 12 - img.get_width(), y))
+
+
+def status_ship(game, c, wire, y, t, f, fb, fs):
+    me = gfx.mesh("chumak")
+    hh = 64 if gfx.HAT else 104
+    z = me.radius * F / (hh * 0.62)
+    sub = frame.subsurface((0, y, W, hh))
+    gfx.ellipse(sub, c["lo"] if wire else (30, 50, 90), (W / 2 - 80, hh - 20, 160, 18), 1)
+    gfx.draw_mesh(sub, me, spin_matrix(t, -0.62), np.array((0.0, 0.0, z)), F, W / 2, hh / 2 - 4, np.array(HANGAR_L),
+                  game.style)
+    img = fb.render("«Чумак» · торговець", True, c["lo"])
+    frame.blit(gfx.fit(img), (W / 2 - min(img.get_width(), W - 8) / 2, y + hh - 4))
+    y += hh + img.get_height() + 2
+    laser = {"pulse": "імпульсний", "beam": "променевий", "military": "військовий"}[game.laser]
+    rows = [("laser", "Лазер", laser, None), ("rocket", "Ракети", "%d / %d" % (game.missiles, MISSILES_MAX), None),
+            ("box", "Трюм", "%d / %d т" % (game.held(), game.cargo_max()), None)]
+    y = status_rows(rows, y, c, f, fb, H)
+    # the equipment as chips, then the hold
+    x = 10
+    rh = fs.get_height() + 4
+    bottom = H - (4 if gfx.HAT else fs.get_height() + 6)
+    for e in EQUIPMENT:
+        if e[0] in game.equip:
+            img = fs.render(e[1], True, c["hi"])
+            if x + img.get_width() + 8 > W - 10:
+                x, y = 10, y + rh + 2
+            if y + rh > bottom:
+                break
+            gfx.rect(frame, c["lo"], (x, y, img.get_width() + 8, rh), 1)
+            frame.blit(img, (x + 4, y + 2))
+            x += img.get_width() + 12
+    if x > 10:
+        y += rh + 6
+    held = [(galaxy.GOODS[i][0], n, galaxy.GOODS[i][1]) for i, n in enumerate(game.cargo) if n]
+    if not held and y + fs.get_height() <= bottom:
+        frame.blit(fs.render("трюм порожній", True, c["lo"]), (10, y))
+    half = (W - 20) / 2
+    for i, (name, n, unit_) in enumerate(held):        # two columns
+        cx = 10 + (i % 2) * (half + 4)
+        if y + fs.get_height() > bottom:
+            break
+        frame.blit(gfx.fit(fs.render(name, True, c["lo"]), half - 40), (cx, y))
+        img = fs.render("%d %s" % (n, unit_), True, c["hi"])
+        frame.blit(img, (cx + half - 6 - img.get_width(), y))
+        if i % 2:
+            y += fs.get_height() + 1
+
 
 
 _previews = {}
@@ -2800,6 +3267,8 @@ def _flight(game):
                     game.fire_missile()
                 elif key == pygame.K_e:
                     game.ecm()
+                elif key == pygame.K_t:
+                    game.pick_target()
                 elif key == pygame.K_v:
                     game.set_view(game.view + 1)
                 elif key in (pygame.K_F1, pygame.K_F2, pygame.K_F3, pygame.K_F4):
@@ -2891,7 +3360,7 @@ def _pad_chart(game):
 # gamepad buttons in flight (cross - the laser, as Enter; options - the pause, as Esc; the d-pad - the arrows)
 PAD_ACTIONS = {"circle": lambda g: g.fire_missile(), "square": lambda g: g.ecm(), "triangle": _pad_view,
                "l1": lambda g: start_jump(g), "r1": lambda g: start_hyper(g), "select": _pad_chart,
-               "thumbl": lambda g: toggle_autodock(g)}
+               "thumbl": lambda g: toggle_autodock(g), "thumbr": lambda g: g.pick_target()}
 
 
 def jump_dist(game):
@@ -2925,6 +3394,8 @@ def galactic_jump(game):
         return
     game.equip.discard("galhyper")
     hyperspace(game, galactic=True)
+    game.count("galaxies")
+    game.check_medals()
 
 
 def start_jump(game):
@@ -3051,7 +3522,7 @@ def explode(game):
 
 # ---------------------------------------------------------------- the demo: the game plays itself
 
-DEMO_VOLUME = 0.3                      # the demo's sounds against the game's (the menu's clicks too)
+DEMO_VOLUME = 0.0                      # the demo is silent (the game's sounds and the menu's clicks)
 DEMO_KEYS = {"up": pygame.K_UP, "down": pygame.K_DOWN, "left": pygame.K_LEFT, "right": pygame.K_RIGHT,
              "enter": pygame.K_RETURN, "esc": pygame.K_ESCAPE, "z": pygame.K_z}
 
@@ -3151,6 +3622,8 @@ class Bot:
         g, w = self.g, self.g.world
         g.keys.discard("fire")
         ph = self.phase
+        if ph in ("fight", "scoop") and self.target is not None and not self.target.gone:
+            g.tgt = self.target                        # its panel shows whom we are after
         if ph == "fight" and self.target is not None:
             s = self.target
             d = s.pos - g.pos
@@ -3348,7 +3821,7 @@ def demo_flight(game, d):
 def demo(game, limit=None):
     """The game playing itself (d on the title, or startrader.py --demo - the menu's screensaver turn): the
     station (the market or the ship book), the launch, the chart, hyperspace, a fight, the jump drive, docking -
-    round again; every third round in the classic look. Nothing is saved; any key ends it.
+    round again; every third round in the classic look. Silent, nothing is saved; any key ends it.
     Returns "timeout" (the limit came) or "stopped"."""
     global DEMO
     d = DEMO = Demo(limit)
@@ -3389,7 +3862,7 @@ def demo(game, limit=None):
 
 
 def demo_main():
-    """startrader.py --demo [seconds]: straight into the demo (the menu runs it as a screensaver, the sound off)."""
+    """startrader.py --demo [seconds]: straight into the demo (the menu runs it as a screensaver, LCD_SOUND=0)."""
     splash()
     game = Game()
     limit = None
